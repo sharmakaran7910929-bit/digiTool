@@ -1,5 +1,6 @@
 
 import sharp from "sharp";
+import { captureActivity } from "../../../lib/captureActivity";
 
 const MAX_FILE_SIZE = 20 * 1024 * 1024;
 const MAX_PIXELS = 40_000_000;
@@ -277,7 +278,7 @@ async function compressToTarget(input, options, targetSize, initialQuality) {
   return bestOutput;
 }
 
-export async function POST(request) {
+async function processImageRequest(request) {
   try {
     // 1. Validate request content type.
     const contentType = request.headers.get("content-type") || "";
@@ -564,6 +565,184 @@ export async function POST(request) {
     });
   } catch (error) {
     console.error("Image compression API error:", error);
+
+    return jsonError("PROCESSING_FAILED", 500);
+  }
+}
+
+function getBrowserAndOS(userAgent = "") {
+  let browser = "Unknown";
+  let os = "Unknown";
+
+  if (/Edg\//i.test(userAgent)) {
+    browser = "Microsoft Edge";
+  } else if (/OPR\//i.test(userAgent)) {
+    browser = "Opera";
+  } else if (/Chrome\//i.test(userAgent)) {
+    browser = "Chrome";
+  } else if (/Firefox\//i.test(userAgent)) {
+    browser = "Firefox";
+  } else if (/Safari\//i.test(userAgent)) {
+    browser = "Safari";
+  }
+
+  if (/Windows NT/i.test(userAgent)) {
+    os = "Windows";
+  } else if (/Android/i.test(userAgent)) {
+    os = "Android";
+  } else if (/iPhone|iPad|iPod/i.test(userAgent)) {
+    os = "iOS";
+  } else if (/Mac OS X/i.test(userAgent)) {
+    os = "macOS";
+  } else if (/Linux/i.test(userAgent)) {
+    os = "Linux";
+  }
+
+  return { browser, os };
+}
+
+export async function POST(request) {
+  const activity = {
+    tool: "Image Compressor",
+    event: "tool_failed",
+    country: null,
+    ip: null,
+    timezone: null,
+    localTime: null,
+    browser: "Unknown",
+    os: "Unknown",
+    conversion: "Unknown",
+    status: "failed",
+    error_desc: null,
+    serverTime: new Date().toISOString(),
+  };
+
+  try {
+    // 1. Capture visitor information.
+    const userAgent = request.headers.get("user-agent") || "";
+
+    const { browser, os } = getBrowserAndOS(userAgent);
+
+    const forwardedIP = request.headers.get("x-forwarded-for");
+
+    const ip =
+      forwardedIP?.split(",")[0]?.trim() ||
+      request.headers.get("x-real-ip") ||
+      null;
+
+    const country =
+      request.headers.get("x-vercel-ip-country") || null;
+
+    activity.ip = ip;
+    activity.country = country;
+    activity.browser = browser;
+    activity.os = os;
+
+    // 2. Read visitor timezone and local time from a request clone.
+    try {
+      const metadataRequest = request.clone();
+      const formData = await metadataRequest.formData();
+
+      const timezone = formData.get("timezone");
+      const localTime = formData.get("localTime");
+
+      activity.timezone =
+        typeof timezone === "string" ? timezone.slice(0, 100) : null;
+
+      activity.localTime =
+        typeof localTime === "string" ? localTime.slice(0, 50) : null;
+
+      // Capture requested conversion.
+      const file = formData.get("file");
+
+      if (file && typeof file.arrayBuffer === "function" && file.size > 0) {
+        const input = Buffer.from(await file.arrayBuffer());
+
+        try {
+          const metadata = await sharp(input, {
+            limitInputPixels: MAX_PIXELS,
+            failOn: "error",
+          }).metadata();
+
+          const inputFormat = getNormalizedInputFormat(metadata);
+
+          if (SUPPORTED_FORMATS.includes(inputFormat)) {
+            const requestedFormat = String(
+              formData.get("format") || "webp"
+            ).toLowerCase();
+
+            const normalizedFormat =
+              requestedFormat === "jpg" ? "jpeg" : requestedFormat;
+
+            const outputFormat =
+              normalizedFormat === "original"
+                ? inputFormat
+                : normalizedFormat;
+
+            if (SUPPORTED_FORMATS.includes(outputFormat)) {
+              activity.conversion =
+                `${inputFormat.toUpperCase()} → ${outputFormat.toUpperCase()}`;
+            }
+          }
+        } catch {
+          // Invalid or corrupted images are handled by the main API.
+        }
+      }
+    } catch {
+      // Malformed requests are handled by the main API.
+    }
+
+    // 3. Run the original image compression API.
+    const response = await processImageRequest(request);
+
+    // 4. Capture the actual result.
+    if (response.ok) {
+      activity.event = "tool_completed";
+      activity.status = "success";
+      activity.error_desc = null;
+
+      const outputFormat = response.headers.get("X-Output-Format");
+
+      if (outputFormat && activity.conversion !== "Unknown") {
+        const inputFormat = activity.conversion.split(" → ")[0];
+
+        activity.conversion =
+          `${inputFormat} → ${outputFormat.toUpperCase()}`;
+      }
+    } else {
+      activity.event = "tool_failed";
+      activity.status = "failed";
+
+      try {
+        const errorData = await response.clone().json();
+
+        activity.error_desc =
+          errorData?.error?.message ||
+          errorData?.message ||
+          `Request failed with status ${response.status}`;
+      } catch {
+        activity.error_desc =
+          `Request failed with status ${response.status}`;
+      }
+    }
+
+    // 5. Record server time and send the activity email.
+    activity.serverTime = new Date().toISOString();
+
+    await captureActivity(activity);
+
+    // 6. Return the original compression response.
+    return response;
+
+  } catch (error) {
+    console.error("Activity wrapper error:", error);
+
+    activity.event = "tool_failed";
+    activity.status = "failed";
+    activity.error_desc = "Unexpected API error";
+    activity.serverTime = new Date().toISOString();
+
+    await captureActivity(activity);
 
     return jsonError("PROCESSING_FAILED", 500);
   }
