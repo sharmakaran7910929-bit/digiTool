@@ -452,7 +452,25 @@ if (
           formData.append("quality", String(quality));
           formData.append("format", format.toLowerCase());
           formData.append("keepRatio", String(keepRatio));
+          // Visitor's local date and time
+const visitorDate = new Date();
 
+const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+
+const localTime = [
+  visitorDate.getFullYear(),
+  String(visitorDate.getMonth() + 1).padStart(2, "0"),
+  String(visitorDate.getDate()).padStart(2, "0"),
+].join("-") +
+  "T" +
+  [
+    String(visitorDate.getHours()).padStart(2, "0"),
+    String(visitorDate.getMinutes()).padStart(2, "0"),
+    String(visitorDate.getSeconds()).padStart(2, "0"),
+  ].join(":");
+
+formData.append("timezone", timezone);
+formData.append("localTime", localTime);
           if (width.trim()) {
             formData.append("width", width);
           }
@@ -470,7 +488,17 @@ if (
               String(targetSizeBytes)
             );
           }
+         
+          console.log("Compression request fields:");
 
+for (const [key, value] of formData.entries()) {
+  console.log(
+    key,
+    value instanceof File
+      ? `${value.name} (${formatBytes(value.size)})`
+      : value
+  );
+}
           const response = await fetch("/api/compress", {
             method: "POST",
             body: formData,

@@ -651,7 +651,13 @@ export async function POST(request) {
 
       activity.localTime =
         typeof localTime === "string" ? localTime.slice(0, 50) : null;
-
+console.log("ACTIVITY METADATA:", {
+  timezone: activity.timezone,
+  localTime: activity.localTime,
+  country: activity.country,
+  browser: activity.browser,
+  os: activity.os,
+});
       // Capture requested conversion.
       const file = formData.get("file");
 
