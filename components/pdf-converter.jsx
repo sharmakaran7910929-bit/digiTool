@@ -32,6 +32,7 @@ import {
   FileCheck,
   RotateCcw
 } from "lucide-react";
+import TypingGradientText from "./TypingGradientText";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
 
@@ -1251,22 +1252,34 @@ export default function PDFTool() {
 
         {/* HEADER */}
 
-        <header className="mb-8">
-          <div className="mb-3 inline-flex items-center gap-2 rounded-full border border-blue-500/20 bg-blue-500/10 px-3 py-1 text-xs font-bold text-blue-400">
-            <FileText size={14} />
-            DIGITALTOOL PDF UTILITIES
-          </div>
+      <header className="mb-8 text-center">
+  <div className="mb-4 inline-flex items-center gap-2 rounded-full border border-blue-500/20 bg-blue-500/10 px-3 py-1 text-xs font-bold text-blue-400">
+    <FileText size={14} />
+    DIGITALTOOL PDF UTILITIES
+  </div>
 
-          <h1 className="text-3xl font-bold sm:text-4xl">
-            PDF Converter & Compressor
-          </h1>
+  <h1 className="text-4xl font-extrabold leading-tight sm:text-5xl lg:text-6xl">
+    <TypingGradientText
+      texts={[
+        "Convert PDFs Easily",
+        "Merge Multiple PDF Files",
+        "Compress Large Documents",
+        "Organize Your PDF Pages",
+        "Convert Images to PDF",
+      ]}
+      typingSpeed={150}
+      deletingSpeed={50}
+      pauseDuration={1500}
+      className="block min-h-[1.3em] text-4xl font-extrabold sm:text-5xl lg:text-6xl"
+    />
+  </h1>
 
-          <p className="mt-3 max-w-3xl text-sm leading-6 text-slate-400">
-            Convert images and PDF pages, merge documents,
-            extract pages, rotate, reorder and compress PDFs.
-            Preview your files before processing.
-          </p>
-        </header>
+  <p className="mx-auto mt-4 max-w-3xl text-sm leading-6 text-slate-400 sm:text-base">
+    Convert images and PDF pages, merge documents,
+    extract pages, rotate, reorder and compress PDFs.
+    Preview your files before processing.
+  </p>
+</header>
 
         <div className="grid min-w-0 items-start gap-6 lg:grid-cols-[minmax(0,1fr)_320px]">
 
