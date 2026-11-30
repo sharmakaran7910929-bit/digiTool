@@ -1,6 +1,6 @@
 
 "use client";
-
+import Image from "next/image";
 import { useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -42,9 +42,16 @@ export default function Navbar() {
           onClick={() => setMenuOpen(false)}
           className="group flex items-center gap-2.5"
         >
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-blue-500 to-violet-600 shadow-lg shadow-blue-500/20 transition-transform group-hover:scale-105">
-            <Sparkles size={21} className="text-white" />
-          </div>
+          <div className="flex h-10 w-10 items-center justify-center transition-transform group-hover:scale-105">
+  <Image
+    src="/main.png"
+    alt="DigiTool Logo"
+    width={40}
+    height={40}
+    priority
+    className="h-10 w-10 object-contain"
+  />
+</div>
 
           <div>
             <span className="text-xl font-bold tracking-tight text-white">

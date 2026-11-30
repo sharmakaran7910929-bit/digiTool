@@ -8,6 +8,7 @@ import {
   Mail,
   ArrowUpRight,
 } from "lucide-react";
+import Image from "next/image";
 
 const toolLinks = [
   {
@@ -42,9 +43,16 @@ export default function Footer() {
           {/* Brand */}
           <div className="lg:col-span-2">
             <Link href="/" className="inline-flex items-center gap-2.5">
-              <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-gradient-to-br from-blue-500 to-violet-600 shadow-lg shadow-blue-500/20">
-                <Sparkles size={22} className="text-white" />
-              </div>
+              <div className="flex h-10 w-10 items-center justify-center transition-transform group-hover:scale-105">
+  <Image
+    src="/main.png"
+    alt="DigiTool Logo"
+    width={40}
+    height={40}
+    priority
+    className="h-10 w-10 object-contain"
+  />
+</div>
 
               <span className="text-2xl font-bold tracking-tight text-white">
                 Digi<span className="text-blue-400">Tool</span>
