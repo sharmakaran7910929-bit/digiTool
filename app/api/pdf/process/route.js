@@ -1,4 +1,3 @@
-
 import { NextResponse } from "next/server";
 import { PDFDocument, degrees } from "pdf-lib";
 import sharp from "sharp";
@@ -10,6 +9,7 @@ import {
   Path2D,
 } from "@napi-rs/canvas";
 import * as pdfjs from "pdfjs-dist/legacy/build/pdf.mjs";
+import { captureActivity } from "../../../../lib/captureActivity";
 
 
 const MAX_FILE_SIZE = 10 * 1024 * 1024;
@@ -430,11 +430,78 @@ async function pdfToImages(buffer, range, format) {
   }
 }
 
+
+// ============================================
+// PDF ACTIVITY ALERT API
+// ============================================
+
 export async function POST(request) {
+  const requestHeaders = request.headers;
+  const userAgent = requestHeaders.get("user-agent") || "";
+
+  const activity = {
+    tool: "PDF Tool",
+    event: "tool_failed",
+    country: requestHeaders.get("x-vercel-ip-country") || "Unknown",
+    ip:
+      requestHeaders.get("x-forwarded-for")?.split(",")[0]?.trim() ||
+      requestHeaders.get("x-real-ip") ||
+      "Unknown",
+    timezone: null,
+    localTime: null,
+    browser: /Edg/i.test(userAgent)
+      ? "Edge"
+      : /Chrome/i.test(userAgent)
+        ? "Chrome"
+        : /Firefox/i.test(userAgent)
+          ? "Firefox"
+          : /Safari/i.test(userAgent)
+            ? "Safari"
+            : "Unknown",
+    os: /Windows/i.test(userAgent)
+      ? "Windows"
+      : /Android/i.test(userAgent)
+        ? "Android"
+        : /iPhone|iPad/i.test(userAgent)
+          ? "iOS"
+          : /Macintosh/i.test(userAgent)
+            ? "macOS"
+            : /Linux/i.test(userAgent)
+              ? "Linux"
+              : "Unknown",
+    conversion: "Unknown",
+    status: "failed",
+    error_desc: null,
+  };
+
+  // Send one failure alert and return the original API error response.
+  async function fail(message, status = 400) {
+    activity.event = "tool_failed";
+    activity.status = "failed";
+    activity.error_desc = message;
+
+    await captureActivity(activity);
+
+    return error(message, status);
+  }
+
   try {
     const formData = await request.formData();
 
     const operation = String(formData.get("operation") || "");
+
+    activity.conversion = operation || "Unknown";
+
+    // Frontend-provided visitor timezone and local time.
+    const timezone = formData.get("timezone");
+    const localTime = formData.get("localTime");
+
+    activity.timezone =
+      typeof timezone === "string" ? timezone.slice(0, 100) : null;
+
+    activity.localTime =
+      typeof localTime === "string" ? localTime.slice(0, 100) : null;
+
     const pageRange = String(formData.get("pageRange") || "");
     const pageOrder = String(formData.get("pageOrder") || "");
     const rotation = Number(formData.get("rotation") || 90);
@@ -444,11 +511,11 @@ export async function POST(request) {
     const files = formData.getAll("files");
 
     if (!files.length) {
-      return error("Please upload at least one file.");
+      return await fail("Please upload at least one file.");
     }
 
     if (files.length > MAX_FILES) {
-      return error(`Maximum ${MAX_FILES} files allowed.`);
+      return await fail(`Maximum ${MAX_FILES} files allowed.`);
     }
 
     const totalSize = files.reduce(
@@ -459,27 +526,33 @@ export async function POST(request) {
     // Compression has a separate 3 MB limit.
     if (operation === "compress") {
       if (files.length !== 1 || !isPdf(files[0])) {
-        return error("Upload exactly one PDF for compression.");
+        return await fail("Upload exactly one PDF for compression.");
       }
 
       if (totalSize > MAX_COMPRESSION_SIZE) {
-        return error("PDF compression supports a maximum upload size of 3 MB.");
+        return await fail(
+          "PDF compression supports a maximum upload size of 3 MB."
+        );
       }
     } else if (totalSize > MAX_TOTAL_SIZE) {
-      return error("The combined upload size cannot exceed 10 MB.");
+      return await fail(
+        "The combined upload size cannot exceed 10 MB."
+      );
     }
 
     for (const file of files) {
       if (typeof file.arrayBuffer !== "function") {
-        return error("Invalid uploaded file.");
+        return await fail("Invalid uploaded file.");
       }
 
       if (file.size === 0) {
-        return error(`${getFilename(file)} is empty.`);
+        return await fail(`${getFilename(file)} is empty.`);
       }
 
       if (file.size > MAX_FILE_SIZE) {
-        return error(`${getFilename(file)} exceeds the 10 MB per-file limit.`);
+        return await fail(
+          `${getFilename(file)} exceeds the 10 MB per-file limit.`
+        );
       }
     }
 
@@ -491,7 +564,9 @@ export async function POST(request) {
     switch (operation) {
       case "images":
         if (files.some(file => !isImage(file))) {
-          return error("Images to PDF accepts supported image files only.");
+          return await fail(
+            "Images to PDF accepts supported image files only."
+          );
         }
 
         output = await imagesToPdf(files);
@@ -500,11 +575,13 @@ export async function POST(request) {
 
       case "merge":
         if (files.length < 2) {
-          return error("Upload at least two files to merge.");
+          return await fail("Upload at least two files to merge.");
         }
 
         if (files.some(file => !isPdf(file) && !isImage(file))) {
-          return error("Merge accepts PDF files and supported images only.");
+          return await fail(
+            "Merge accepts PDF files and supported images only."
+          );
         }
 
         output = await mergeFiles(files);
@@ -513,11 +590,11 @@ export async function POST(request) {
 
       case "split": {
         if (files.length !== 1 || !isPdf(files[0])) {
-          return error("Upload exactly one PDF.");
+          return await fail("Upload exactly one PDF.");
         }
 
         if (!pageRange.trim()) {
-          return error("Enter the pages you want to extract.");
+          return await fail("Enter the pages you want to extract.");
         }
 
         const buffer = Buffer.from(await files[0].arrayBuffer());
@@ -528,11 +605,11 @@ export async function POST(request) {
 
       case "reorder": {
         if (files.length !== 1 || !isPdf(files[0])) {
-          return error("Upload exactly one PDF.");
+          return await fail("Upload exactly one PDF.");
         }
 
         if (!pageOrder.trim()) {
-          return error("Enter the new page sequence.");
+          return await fail("Enter the new page sequence.");
         }
 
         const buffer = Buffer.from(await files[0].arrayBuffer());
@@ -543,7 +620,7 @@ export async function POST(request) {
 
       case "rotate": {
         if (files.length !== 1 || !isPdf(files[0])) {
-          return error("Upload exactly one PDF.");
+          return await fail("Upload exactly one PDF.");
         }
 
         const buffer = Buffer.from(await files[0].arrayBuffer());
@@ -569,7 +646,7 @@ export async function POST(request) {
 
       case "pdf-to-image": {
         if (files.length !== 1 || !isPdf(files[0])) {
-          return error("Upload exactly one PDF.");
+          return await fail("Upload exactly one PDF.");
         }
 
         const buffer = Buffer.from(await files[0].arrayBuffer());
@@ -581,8 +658,15 @@ export async function POST(request) {
       }
 
       default:
-        return error("Unknown PDF operation.");
+        return await fail("Unknown PDF operation.");
     }
+
+    // Successful processing: send one completion alert.
+    activity.event = "tool_completed";
+    activity.status = "success";
+    activity.error_desc = null;
+
+    await captureActivity(activity);
 
     return new Response(new Uint8Array(output), {
       status: 200,
@@ -595,10 +679,11 @@ export async function POST(request) {
         ...headers,
       },
     });
+
   } catch (err) {
     console.error("PDF processing error:", err);
 
-    return error(
+    return await fail(
       err?.message || "Unable to process this document.",
       422
     );

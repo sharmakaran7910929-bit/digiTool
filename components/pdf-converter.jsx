@@ -988,230 +988,245 @@ export default function PDFTool() {
   // PROCESS FILES
   // --------------------------------------------------
 
-  async function processFiles() {
-    clearMessages();
 
-    if (!files.length) {
-      setError("Please select at least one file.");
-      return;
-    }
+async function processFiles() {
+  clearMessages();
 
-    if (
-      files.some(item => item.file.size > MAX_FILE_SIZE)
-    ) {
-      setError("A file exceeds the 10 MB per-file limit.");
-      return;
-    }
+  if (!files.length) {
+    setError("Please select at least one file.");
+    return;
+  }
 
-    const operationLimit =
+  if (
+    files.some(item => item.file.size > MAX_FILE_SIZE)
+  ) {
+    setError("A file exceeds the 10 MB per-file limit.");
+    return;
+  }
+
+  const operationLimit =
+    tool === "compress"
+      ? COMPRESSION_LIMIT
+      : MAX_TOTAL_SIZE;
+
+  if (totalSize > operationLimit) {
+    setError(
       tool === "compress"
-        ? COMPRESSION_LIMIT
-        : MAX_TOTAL_SIZE;
+        ? "PDF compression supports a maximum upload size of 3 MB."
+        : "The combined upload size cannot exceed 10 MB."
+    );
+    return;
+  }
 
-    if (totalSize > operationLimit) {
-      setError(
-        tool === "compress"
-          ? "PDF compression supports a maximum upload size of 3 MB."
-          : "The combined upload size cannot exceed 10 MB."
+  if (
+    tool === "compress" &&
+    (
+      files.length !== 1 ||
+      !isPdfFile(files[0].file)
+    )
+  ) {
+    setError("Select exactly one PDF for compression.");
+    return;
+  }
+
+  if (tool === "merge" && files.length < 2) {
+    setError("Select at least two files to merge.");
+    return;
+  }
+
+  if (
+    tool === "images" &&
+    files.some(item => !isImageFile(item.file))
+  ) {
+    setError("Images to PDF accepts image files only.");
+    return;
+  }
+
+  if (
+    needsSinglePdf &&
+    (
+      files.length !== 1 ||
+      !isPdfFile(files[0].file)
+    )
+  ) {
+    setError("Select exactly one PDF.");
+    return;
+  }
+
+  if (tool === "split" && !pageRange.trim()) {
+    setError("Enter the pages you want to extract.");
+    return;
+  }
+
+  if (tool === "reorder" && !pageOrder.trim()) {
+    setError("Enter the new page sequence.");
+    return;
+  }
+
+  setLoading(true);
+
+  try {
+    const formData = new FormData();
+
+    formData.append("operation", tool);
+    formData.append("pageRange", pageRange);
+    formData.append("pageOrder", pageOrder);
+    formData.append("rotation", rotation);
+    formData.append("quality", quality);
+    formData.append("imageFormat", imageFormat);
+
+    // Visitor timezone and local time for activity alerts
+    const now = new Date();
+
+    formData.append(
+      "timezone",
+      Intl.DateTimeFormat().resolvedOptions().timeZone || "Unknown"
+    );
+
+    formData.append(
+      "localTime",
+      now.toLocaleString()
+    );
+
+    // Attach selected files
+    files.forEach(item => {
+      formData.append("files", item.file);
+    });
+
+    const response = await fetch("/api/pdf/process", {
+      method: "POST",
+      body: formData
+    });
+
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({}));
+
+      throw new Error(
+        data.error || "PDF processing failed."
       );
-      return;
     }
 
-    if (
-      tool === "compress" &&
-      (
-        files.length !== 1 ||
-        !isPdfFile(files[0].file)
-      )
-    ) {
-      setError("Select exactly one PDF for compression.");
-      return;
-    }
+    const blob = await response.blob();
 
-    if (tool === "merge" && files.length < 2) {
-      setError("Select at least two files to merge.");
-      return;
-    }
-
-    if (
-      tool === "images" &&
-      files.some(item => !isImageFile(item.file))
-    ) {
-      setError("Images to PDF accepts image files only.");
-      return;
-    }
-
-    if (
-      needsSinglePdf &&
-      (
-        files.length !== 1 ||
-        !isPdfFile(files[0].file)
-      )
-    ) {
-      setError("Select exactly one PDF.");
-      return;
-    }
-
-    if (tool === "split" && !pageRange.trim()) {
-      setError("Enter the pages you want to extract.");
-      return;
-    }
-
-    if (tool === "reorder" && !pageOrder.trim()) {
-      setError("Enter the new page sequence.");
-      return;
-    }
-
-    setLoading(true);
-
-    try {
-      const formData = new FormData();
-
-      formData.append("operation", tool);
-      formData.append("pageRange", pageRange);
-      formData.append("pageOrder", pageOrder);
-      formData.append("rotation", rotation);
-      formData.append("quality", quality);
-      formData.append("imageFormat", imageFormat);
-
-      files.forEach(item => {
-        formData.append("files", item.file);
-      });
-
-      const response = await fetch("/api/pdf/process", {
-        method: "POST",
-        body: formData
-      });
-
-      if (!response.ok) {
-        const data = await response.json().catch(() => ({}));
-
-        throw new Error(
-          data.error || "PDF processing failed."
-        );
-      }
-
-      const blob = await response.blob();
-
-      if (!blob.size) {
-        throw new Error(
-          "The server returned an empty file."
-        );
-      }
-
-      const filename = getFilename(
-        response,
-        tool === "pdf-to-image"
-          ? "pdf-images.zip"
-          : "converted-document.pdf"
+    if (!blob.size) {
+      throw new Error(
+        "The server returned an empty file."
       );
+    }
 
-      const contentType =
-        response.headers.get("Content-Type") || "";
+    const filename = getFilename(
+      response,
+      tool === "pdf-to-image"
+        ? "pdf-images.zip"
+        : "converted-document.pdf"
+    );
 
-      const isImageOutput =
-        tool === "pdf-to-image" ||
-        contentType.includes("application/zip");
+    const contentType =
+      response.headers.get("Content-Type") || "";
 
-      const url = URL.createObjectURL(blob);
+    const isImageOutput =
+      tool === "pdf-to-image" ||
+      contentType.includes("application/zip");
 
-      let images = [];
+    const url = URL.createObjectURL(blob);
 
-      if (isImageOutput) {
-        const zip = await JSZip.loadAsync(blob);
+    let images = [];
 
-        const imageEntries = Object.values(zip.files)
-          .filter(
-            entry =>
-              !entry.dir &&
-              /\.(jpg|jpeg|png)$/i.test(entry.name)
-          )
-          .sort((a, b) =>
-            a.name.localeCompare(b.name, undefined, {
-              numeric: true
-            })
-          );
+    if (isImageOutput) {
+      const zip = await JSZip.loadAsync(blob);
 
-        if (!imageEntries.length) {
-          URL.revokeObjectURL(url);
-
-          throw new Error(
-            "No images were found in the converted ZIP file."
-          );
-        }
-
-        images = await Promise.all(
-          imageEntries.map(async entry => {
-            const imageBlob = await entry.async("blob");
-
-            return {
-              filename: entry.name.split("/").pop(),
-              blob: imageBlob,
-              url: URL.createObjectURL(imageBlob),
-              size: imageBlob.size
-            };
+      const imageEntries = Object.values(zip.files)
+        .filter(
+          entry =>
+            !entry.dir &&
+            /\.(jpg|jpeg|png)$/i.test(entry.name)
+        )
+        .sort((a, b) =>
+          a.name.localeCompare(b.name, undefined, {
+            numeric: true
           })
         );
+
+      if (!imageEntries.length) {
+        URL.revokeObjectURL(url);
+
+        throw new Error(
+          "No images were found in the converted ZIP file."
+        );
       }
 
-      const originalSize =
-        tool === "compress"
-          ? files[0].file.size
-          : 0;
+      images = await Promise.all(
+        imageEntries.map(async entry => {
+          const imageBlob = await entry.async("blob");
 
-      const outputSize = blob.size;
+          return {
+            filename: entry.name.split("/").pop(),
+            blob: imageBlob,
+            url: URL.createObjectURL(imageBlob),
+            size: imageBlob.size
+          };
+        })
+      );
+    }
 
-      const reduced =
-        response.headers.get("X-Compression-Reduced") ===
-        "true";
+    const originalSize =
+      tool === "compress"
+        ? files[0].file.size
+        : 0;
 
-      setResult({
-        kind: isImageOutput ? "images" : "pdf",
-        blob,
-        url,
-        filename,
-        size: outputSize,
-        images,
-        originalSize,
-        reduced
-      });
+    const outputSize = blob.size;
 
-      if (tool === "compress") {
-        if (reduced) {
-          const saved = originalSize - outputSize;
+    const reduced =
+      response.headers.get("X-Compression-Reduced") ===
+      "true";
 
-          const percentage = (
-            (saved / originalSize) *
-            100
-          ).toFixed(1);
+    setResult({
+      kind: isImageOutput ? "images" : "pdf",
+      blob,
+      url,
+      filename,
+      size: outputSize,
+      images,
+      originalSize,
+      reduced
+    });
 
-          setMessage(
-            `Compression complete. Reduced by ${formatSize(saved)} (${percentage}%).`
-          );
-        } else {
-          setMessage(
-            "The optimized version was not smaller, so the original PDF has been retained."
-          );
-        }
-      } else if (tool === "pdf-to-image") {
+    if (tool === "compress") {
+      if (reduced) {
+        const saved = originalSize - outputSize;
+
+        const percentage = (
+          (saved / originalSize) *
+          100
+        ).toFixed(1);
+
         setMessage(
-          `Conversion complete. ${images.length} image pages are ready to preview and download.`
+          `Compression complete. Reduced by ${formatSize(saved)} (${percentage}%).`
         );
       } else {
         setMessage(
-          "Your document is ready. Preview it and download the result."
+          "The optimized version was not smaller, so the original PDF has been retained."
         );
       }
-    } catch (err) {
-      console.error("PDF processing error:", err);
-
-      setError(
-        err.message || "Something went wrong."
+    } else if (tool === "pdf-to-image") {
+      setMessage(
+        `Conversion complete. ${images.length} image pages are ready to preview and download.`
       );
-    } finally {
-      setLoading(false);
+    } else {
+      setMessage(
+        "Your document is ready. Preview it and download the result."
+      );
     }
+  } catch (err) {
+    console.error("PDF processing error:", err);
+
+    setError(
+      err.message || "Something went wrong."
+    );
+  } finally {
+    setLoading(false);
   }
+}
 
   // --------------------------------------------------
   // DOWNLOAD
