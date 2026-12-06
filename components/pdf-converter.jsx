@@ -37,8 +37,8 @@ import TypingGradientText from "./TypingGradientText";
 pdfjsLib.GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
 
 // Upload limits
-const MAX_FILE_SIZE = 10 * 1024 * 1024;
-const MAX_TOTAL_SIZE = 10 * 1024 * 1024;
+const MAX_FILE_SIZE = 20 * 1024 * 1024;
+const MAX_TOTAL_SIZE = 20 * 1024 * 1024;
 const COMPRESSION_LIMIT = 3 * 1024 * 1024;
 
 const TOOLS = [

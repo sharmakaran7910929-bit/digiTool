@@ -12,8 +12,8 @@ import * as pdfjs from "pdfjs-dist/legacy/build/pdf.mjs";
 import { captureActivity } from "../../../../lib/captureActivity";
 
 
-const MAX_FILE_SIZE = 10 * 1024 * 1024;
-const MAX_TOTAL_SIZE = 10 * 1024 * 1024;
+const MAX_FILE_SIZE = 20 * 1024 * 1024;
+const MAX_TOTAL_SIZE = 20 * 1024 * 1024;
 const MAX_COMPRESSION_SIZE = 3 * 1024 * 1024;
 const MAX_FILES = 20;
 const MAX_RENDER_PAGES = 50;
