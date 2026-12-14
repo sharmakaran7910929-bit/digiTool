@@ -11,6 +11,7 @@ import {
   ChevronRight, ZoomIn, ZoomOut, Maximize2, Minimize, Eye,
   FileCheck, ShieldCheck, FilePlus2, Images
 } from "lucide-react";
+import TypingGradientText from "./TypingGradientText";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
 
@@ -1500,9 +1501,21 @@ export default function PDFTool() {
             DIGITOOL PDF UTILITIES
           </div>
 
-          <h1 className="text-3xl font-extrabold leading-tight sm:text-5xl">
-            PDF Tools, Made Simple
-          </h1>
+          <h1 className="text-3xl font-bold leading-tight sm:text-5xl">
+            <TypingGradientText 
+            texts={[
+              'Convert PNG Images to PDF',
+              'Split Pages from PDF as You Need',
+              'Convert Images to PDF',
+              'Convert PDF to Images',
+              'Rotate Your PDF ',
+              'Merge All PDF into One ',
+              'Reorder PDF Pages Easily '
+            ]}
+            typingSpeed={80}
+            deletingSpeed={100}
+            />
+                      </h1>
 
           <p className="mx-auto mt-4 max-w-3xl text-sm leading-6 text-slate-400 sm:text-base">
             Convert images and PDF pages, merge documents, extract, reorder,
