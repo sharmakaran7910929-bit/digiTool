@@ -340,22 +340,38 @@ export default function SplitPdf({
   // LOADING STATE
   // ==========================================================
 
-  if (isLoading) {
-    return LoadingComponent ? (
-      <LoadingComponent
-        title="Preparing Split PDF"
-        description="Reading your document and detecting its pages."
-        step="Loading PDF document..."
-      />
-    ) : (
-      <div className="mt-8 rounded-2xl border border-slate-800 bg-[#111a2b] p-8 text-center">
-        <LoaderCircle className="w-8 h-8 mx-auto text-blue-400 animate-spin" />
-        <p className="text-sm text-slate-300 mt-3">
-          Loading PDF document...
-        </p>
-      </div>
-    );
-  }
+ // ==========================================================
+// LOADING STATE
+// ==========================================================
+
+if (isLoading || isProcessing) {
+  const isExtracting = isProcessing;
+
+  return LoadingComponent ? (
+    <LoadingComponent
+      title={isExtracting ? "Extracting PDF Pages" : "Preparing Split PDF"}
+      description={
+        isExtracting
+          ? "Copying your selected pages into a new PDF."
+          : "Reading your document and detecting its pages."
+      }
+      step={
+        isExtracting
+          ? "Generating your PDF..."
+          : "Loading PDF document..."
+      }
+    />
+  ) : (
+    <div className="mt-8 rounded-2xl border border-slate-800 bg-[#111a2b] p-8 text-center">
+      <LoaderCircle className="w-8 h-8 mx-auto text-blue-400 animate-spin" />
+      <p className="text-sm text-slate-300 mt-3">
+        {isExtracting
+          ? "Extracting selected pages..."
+          : "Loading PDF document..."}
+      </p>
+    </div>
+  );
+}
 
 
   // ==========================================================

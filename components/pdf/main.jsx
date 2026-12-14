@@ -28,6 +28,9 @@ import TypingGradientText from "../TypingGradientText";
 import PdfToImage from "./pdf-to-image";
 import PdfLoading from "./pdf-loading";
 import SplitPdf from "./split-pdf";
+import MergePdf from "./merge-pdf";
+import RotatePdf from "./rotate-pdf";
+import CompressPdf from "./compress-pdf";
 // PDF.js worker configuration.
 // Worker file must exist inside the public directory.
 pdfjsLib.GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
@@ -1003,89 +1006,141 @@ export default function PDFMain({ toolComponents = {} }) {
   // ADD FILES
   // ----------------------------------------------------------
 
-  const addFiles = (incomingFiles) => {
-    const selected = Array.from(incomingFiles || []);
+ const addFiles = (incomingFiles) => {
+  const selected = Array.from(incomingFiles || []);
 
-    if (!selected.length) return;
+  if (!selected.length) return;
 
-    resetOutput();
+  resetOutput();
 
-    const validFiles = [];
-    const rejectedFiles = [];
+  const validFiles = [];
+  const rejectedFiles = [];
 
-    selected.forEach((file) => {
-      let supported = false;
+  // ----------------------------------------------------------
+  // VALIDATE FILE TYPES
+  // ----------------------------------------------------------
 
-      if (activeTool.fileType === "image") {
-        supported = isValidImage(file);
-      }
+  selected.forEach((file) => {
+    let supported = false;
 
-      if (activeTool.fileType === "pdf") {
-        supported = isValidPdf(file);
-      }
+    if (activeTool.fileType === "image") {
+      supported = isValidImage(file);
+    }
 
-      if (supported && file.size > 0) {
-        validFiles.push(file);
-      } else {
-        rejectedFiles.push(file.name);
-      }
-    });
+    if (activeTool.fileType === "pdf") {
+      supported = isValidPdf(file);
+    }
 
-    // Single-file tools accept only one PDF.
-    if (!activeTool.multiple && validFiles.length > 1) {
+    if (supported && file.size > 0) {
+      validFiles.push(file);
+    } else {
+      rejectedFiles.push(file.name);
+    }
+  });
+
+  // ----------------------------------------------------------
+  // CHECK EXISTING FILES AND PREVENT DUPLICATES
+  // ----------------------------------------------------------
+
+  const existingFiles = filesRef.current;
+
+  const existingKeys = new Set(
+    existingFiles.map(
+      (item) =>
+        `${item.file.name}-${item.file.size}-${item.file.lastModified}`
+    )
+  );
+
+  const uniqueFiles = [];
+
+  validFiles.forEach((file) => {
+    const key = `${file.name}-${file.size}-${file.lastModified}`;
+
+    if (existingKeys.has(key)) {
+      return;
+    }
+
+    existingKeys.add(key);
+    uniqueFiles.push(file);
+  });
+
+  // ----------------------------------------------------------
+  // ENFORCE SINGLE-FILE / MULTIPLE-FILE LIMIT
+  // ----------------------------------------------------------
+
+  let acceptedFiles = uniqueFiles;
+
+  if (!activeTool.multiple) {
+    const remainingSlots = Math.max(
+      0,
+      1 - existingFiles.length
+    );
+
+    if (uniqueFiles.length > remainingSlots) {
       rejectedFiles.push(
-        ...validFiles.slice(1).map((file) => file.name)
+        ...uniqueFiles
+          .slice(remainingSlots)
+          .map((file) => file.name)
       );
-
-      validFiles.splice(1);
     }
 
-    // Add unique files.
-    if (validFiles.length) {
-      setFiles((previous) => {
-        const existing = new Set(
-          previous.map(
-            (item) =>
-              `${item.file.name}-${item.file.size}-${item.file.lastModified}`
-          )
-        );
+    acceptedFiles = uniqueFiles.slice(0, remainingSlots);
+  }
 
-        const newItems = [];
+  // ----------------------------------------------------------
+  // ADD ACCEPTED FILES
+  // ----------------------------------------------------------
 
-        validFiles.forEach((file) => {
-          const key =
-            `${file.name}-${file.size}-${file.lastModified}`;
+  if (acceptedFiles.length > 0) {
+    setFiles((previous) => {
+      const previousKeys = new Set(
+        previous.map(
+          (item) =>
+            `${item.file.name}-${item.file.size}-${item.file.lastModified}`
+        )
+      );
 
-          if (existing.has(key)) return;
+      const newItems = [];
 
-          existing.add(key);
+      acceptedFiles.forEach((file) => {
+        const key = `${file.name}-${file.size}-${file.lastModified}`;
 
-          newItems.push({
-            id:
-              typeof crypto !== "undefined" && crypto.randomUUID
-                ? crypto.randomUUID()
-                : `${Date.now()}-${Math.random().toString(36).slice(2)}`,
-            file,
+        // Final duplicate check against the latest state.
+        if (previousKeys.has(key)) return;
 
-            // Only images need object URLs for their preview.
-            // PDFs are rendered directly through PDF.js.
-            previewUrl:
-              activeTool.fileType === "image"
-                ? URL.createObjectURL(file)
-                : null,
-          });
+        previousKeys.add(key);
+
+        newItems.push({
+          id:
+            typeof crypto !== "undefined" && crypto.randomUUID
+              ? crypto.randomUUID()
+              : `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+
+          file,
+
+          // Only images need object URLs for preview.
+          // PDFs are rendered directly through PDF.js.
+          previewUrl:
+            activeTool.fileType === "image"
+              ? URL.createObjectURL(file)
+              : null,
         });
-
-        return [...previous, ...newItems];
       });
-    }
 
-    if (rejectedFiles.length) {
-      setError(
-        `Unsupported files or files not accepted by this tool: ${rejectedFiles.join(", ")}`
-      );
-    }
-  };
+      return [...previous, ...newItems];
+    });
+  }
+
+  // ----------------------------------------------------------
+  // SHOW REJECTED FILES
+  // ----------------------------------------------------------
+
+  if (rejectedFiles.length > 0) {
+    setError(
+      `Unsupported files, duplicate files, or files exceeding this tool's file limit: ${rejectedFiles.join(", ")}`
+    );
+  }
+};
 
   // ----------------------------------------------------------
   // FILE INPUT HANDLER
@@ -1204,30 +1259,46 @@ export default function PDFMain({ toolComponents = {} }) {
   // DOWNLOAD OUTPUT
   // ----------------------------------------------------------
 
-  const downloadOutput = () => {
-    if (!output?.url) return;
+ const downloadOutput = () => {
+  if (!output?.blob) return;
 
-    const link = document.createElement("a");
+  // Create a fresh URL for this download.
+  const downloadUrl = URL.createObjectURL(output.blob);
 
-    link.href = output.url;
-    link.download = output.filename;
+  const filename = output.filename?.endsWith(".pdf")
+    ? output.filename
+    : `${output.filename || "document"}.pdf`;
 
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-  };
+  const link = document.createElement("a");
+
+  link.href = downloadUrl;
+  link.download = filename;
+  link.style.display = "none";
+
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+
+  // Release the temporary URL after the download starts.
+  window.setTimeout(() => {
+    URL.revokeObjectURL(downloadUrl);
+  }, 1000);
+};
 
   // ----------------------------------------------------------
   // SELECTED CHILD COMPONENT
   // ----------------------------------------------------------
 
   const childComponents = {
-    "images-to-pdf": ImageToPdf,
-    'pdf-to-images':PdfToImage,
-      "split-pdf": SplitPdf,
+  "images-to-pdf": ImageToPdf,
+  "pdf-to-images": PdfToImage,
+  "split-pdf": SplitPdf,
+  "merge-pdf": MergePdf,
+"rotate-pdf": RotatePdf,
+  "compress-pdf": CompressPdf,
 
-    ...toolComponents,
-  };
+  ...toolComponents,
+};
 
   const ActiveComponent = childComponents[selectedTool];
 
