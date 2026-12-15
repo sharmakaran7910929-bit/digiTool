@@ -1,15 +1,8 @@
-
 import AdSlot from "@/components/AdSlot";
 
 export default function ToolLayout({ children }) {
   return (
     <div className="w-full">
-
-      {/* Mobile / Tablet Top Ad */}
-      <div className="mb-5 lg:hidden px-3">
-        <AdSlot />
-      </div>
-
       <div className="grid grid-cols-1 lg:grid-cols-[minmax(250px,1fr)_minmax(0,1100px)_minmax(250px,1fr)] gap-5">
 
         {/* Desktop Left Ad */}
@@ -32,12 +25,6 @@ export default function ToolLayout({ children }) {
         </aside>
 
       </div>
-
-      {/* Mobile / Tablet Bottom Ad */}
-      <div className="mt-5 lg:hidden px-3">
-        <AdSlot />
-      </div>
-
     </div>
   );
 }
