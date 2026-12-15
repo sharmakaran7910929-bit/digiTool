@@ -3,6 +3,7 @@
 
 import { useEffect, useState } from "react";
 import { PDFDocument } from "pdf-lib";
+import * as pdfjsLib from "pdfjs-dist";
 
 import {
   FileText,
@@ -10,11 +11,17 @@ import {
   LoaderCircle,
   AlertCircle,
   CheckCircle2,
-  ShieldCheck,
   Info,
   HardDrive,
   ArrowDown,
+  ShieldCheck,
 } from "lucide-react";
+
+// ============================================================
+// PDF.JS WORKER
+// ============================================================
+
+pdfjsLib.GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
 
 // ============================================================
 // HELPERS
@@ -38,6 +45,35 @@ const getOutputFilename = (filename = "document.pdf") => {
   return `${baseName}-compressed.pdf`;
 };
 
+// Convert canvas into a compressed JPEG blob.
+
+const canvasToJpeg = (canvas, quality) => {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob(
+      (blob) => {
+        if (!blob) {
+          reject(new Error("Unable to compress a PDF page."));
+          return;
+        }
+
+        resolve(blob);
+      },
+      "image/jpeg",
+      quality
+    );
+  });
+};
+
+// Allow browser to paint the loading screen.
+
+const waitForBrowserPaint = () => {
+  return new Promise((resolve) => {
+    requestAnimationFrame(() => {
+      requestAnimationFrame(resolve);
+    });
+  });
+};
+
 // ============================================================
 // COMPRESS PDF COMPONENT
 // ============================================================
@@ -50,31 +86,41 @@ export default function CompressPdf({
 }) {
   const file = files[0];
 
+  const [quality, setQuality] = useState(70);
+
   const [isProcessing, setIsProcessing] = useState(false);
 
   const [processingError, setProcessingError] = useState("");
   const [compressionResult, setCompressionResult] = useState(null);
 
   // ----------------------------------------------------------
-  // RESET RESULT WHEN INPUT FILE CHANGES
+  // QUALITY SETTINGS
+  // ----------------------------------------------------------
+
+  // Lower quality = lower rendering resolution and more JPEG
+  // compression. Higher quality = better detail and larger files.
+
+  const getCompressionSettings = (value) => {
+    return {
+      jpegQuality: value / 100,
+      renderScale: 0.8 + (value / 100) * 1.2,
+    };
+  };
+
+  const getQualityLabel = () => {
+    if (quality <= 40) return "High compression";
+    if (quality <= 75) return "Balanced";
+    return "High quality";
+  };
+
+  // ----------------------------------------------------------
+  // RESET WHEN INPUT FILE CHANGES
   // ----------------------------------------------------------
 
   useEffect(() => {
     setProcessingError("");
     setCompressionResult(null);
   }, [file]);
-
-  // ----------------------------------------------------------
-  // ALLOW BROWSER TO PAINT LOADING SCREEN
-  // ----------------------------------------------------------
-
-  const waitForBrowserPaint = () => {
-    return new Promise((resolve) => {
-      requestAnimationFrame(() => {
-        requestAnimationFrame(resolve);
-      });
-    });
-  };
 
   // ----------------------------------------------------------
   // COMPRESS PDF
@@ -86,6 +132,8 @@ export default function CompressPdf({
     setIsProcessing(true);
     setProcessingError("");
     setCompressionResult(null);
+
+    let loadingTask;
 
     try {
       await waitForBrowserPaint();
@@ -101,39 +149,117 @@ export default function CompressPdf({
       }
 
       // ------------------------------------------------------
-      // LOAD PDF DOCUMENT
+      // LOAD ORIGINAL PDF USING PDF.JS
       // ------------------------------------------------------
 
-      let pdfDocument;
+      loadingTask = pdfjsLib.getDocument({
+        data: new Uint8Array(originalBuffer.slice(0)),
+      });
 
-      try {
-        pdfDocument = await PDFDocument.load(originalBuffer);
-      } catch {
-        throw new Error(
-          "Unable to read this PDF. It may be damaged, encrypted, or unsupported."
+      const pdfDocument = await loadingTask.promise;
+
+      const originalPages = pdfDocument.numPages;
+
+      if (!originalPages) {
+        throw new Error("The selected PDF does not contain pages.");
+      }
+
+      // ------------------------------------------------------
+      // GET COMPRESSION SETTINGS
+      // ------------------------------------------------------
+
+      const settings = getCompressionSettings(quality);
+
+      // ------------------------------------------------------
+      // CREATE NEW PDF
+      // ------------------------------------------------------
+
+      const outputPdf = await PDFDocument.create();
+
+      // Reuse one canvas for all pages to reduce memory usage.
+
+      const canvas = document.createElement("canvas");
+      const context = canvas.getContext("2d");
+
+      if (!context) {
+        throw new Error("Unable to initialize the rendering canvas.");
+      }
+
+      // ------------------------------------------------------
+      // RENDER AND COMPRESS EACH PAGE
+      // ------------------------------------------------------
+
+      for (let pageNumber = 1; pageNumber <= originalPages; pageNumber++) {
+        const page = await pdfDocument.getPage(pageNumber);
+
+        const viewport = page.getViewport({
+          scale: settings.renderScale,
+        });
+
+        canvas.width = Math.ceil(viewport.width);
+        canvas.height = Math.ceil(viewport.height);
+
+        context.fillStyle = "#ffffff";
+        context.fillRect(0, 0, canvas.width, canvas.height);
+
+        await page.render({
+          canvasContext: context,
+          viewport,
+          background: "#ffffff",
+        }).promise;
+
+        // Convert rendered page into compressed JPEG.
+
+        const jpegBlob = await canvasToJpeg(
+          canvas,
+          settings.jpegQuality
         );
-      }
 
-      const originalPages = pdfDocument.getPageCount();
+        const jpegBytes = await jpegBlob.arrayBuffer();
 
-      if (originalPages === 0) {
-        throw new Error("The selected PDF does not contain any pages.");
+        // Embed compressed JPEG into the new PDF.
+
+        const embeddedImage = await outputPdf.embedJpg(jpegBytes);
+
+        // Keep the original page dimensions in PDF points.
+
+        const pageWidth = viewport.width / settings.renderScale;
+        const pageHeight = viewport.height / settings.renderScale;
+
+        const newPage = outputPdf.addPage([
+          pageWidth,
+          pageHeight,
+        ]);
+
+        newPage.drawImage(embeddedImage, {
+          x: 0,
+          y: 0,
+          width: pageWidth,
+          height: pageHeight,
+        });
+
+        page.cleanup();
+
+        // Release canvas memory before rendering next page.
+
+        canvas.width = 1;
+        canvas.height = 1;
       }
 
       // ------------------------------------------------------
-      // SAVE WITH OBJECT STREAM OPTIMIZATION
+      // SAVE COMPRESSED PDF
       // ------------------------------------------------------
 
-      const compressedBytes = await pdfDocument.save({
+      const compressedBytes = await outputPdf.save({
         useObjectStreams: true,
       });
 
-      if (!compressedBytes || compressedBytes.length === 0) {
-        throw new Error("Unable to generate the optimized PDF.");
+      if (!compressedBytes?.length) {
+        throw new Error("Unable to generate the compressed PDF.");
       }
 
       // ------------------------------------------------------
-      // VERIFY GENERATED PDF
+      // VERIFY OUTPUT
       // ------------------------------------------------------
 
       const verificationPdf = await PDFDocument.load(compressedBytes);
@@ -142,7 +268,7 @@ export default function CompressPdf({
 
       if (verifiedPages !== originalPages) {
         throw new Error(
-          "The optimized PDF failed page-count verification."
+          "The compressed PDF failed page-count verification."
         );
       }
 
@@ -155,7 +281,10 @@ export default function CompressPdf({
 
       const savedBytes = originalSize - optimizedSize;
 
-      // Do not provide a larger file as a compressed result.
+      // ------------------------------------------------------
+      // HANDLE NO SIZE REDUCTION
+      // ------------------------------------------------------
+
       if (savedBytes <= 0) {
         setCompressionResult({
           reduced: false,
@@ -163,36 +292,31 @@ export default function CompressPdf({
           optimizedSize,
           savedBytes: 0,
           reductionPercent: 0,
-          pages: originalPages,
+          pages: verifiedPages,
+          quality,
         });
 
         return;
       }
 
-      const reductionPercent = (
-        (savedBytes / originalSize) *
-        100
-      ).toFixed(2);
+      const reductionPercent = Number(
+        ((savedBytes / originalSize) * 100).toFixed(2)
+      );
 
       // ------------------------------------------------------
       // CREATE OUTPUT BLOB
       // ------------------------------------------------------
 
-      const outputBuffer = compressedBytes.buffer.slice(
-        compressedBytes.byteOffset,
-        compressedBytes.byteOffset + compressedBytes.byteLength
-      );
-
-      const blob = new Blob([outputBuffer], {
+      const blob = new Blob([compressedBytes], {
         type: "application/pdf",
       });
 
       if (!blob.size) {
-        throw new Error("The optimized PDF is empty.");
+        throw new Error("The compressed PDF is empty.");
       }
 
       // ------------------------------------------------------
-      // SAVE COMPRESSION RESULT
+      // SAVE RESULT
       // ------------------------------------------------------
 
       setCompressionResult({
@@ -202,6 +326,7 @@ export default function CompressPdf({
         savedBytes,
         reductionPercent,
         pages: verifiedPages,
+        quality,
       });
 
       // ------------------------------------------------------
@@ -215,19 +340,28 @@ export default function CompressPdf({
         pages: verifiedPages,
         originalSize,
         savedBytes,
-        reductionPercent: Number(reductionPercent),
+        reductionPercent,
+        quality,
       });
 
     } catch (error) {
       console.error("PDF compression error:", error);
 
       const message =
-        error?.message || "Unable to optimize the selected PDF.";
+        error?.message || "Unable to compress the selected PDF.";
 
       setProcessingError(message);
       onError?.(message);
 
     } finally {
+      if (loadingTask) {
+        try {
+          await loadingTask.destroy();
+        } catch {
+          // Ignore worker cleanup errors.
+        }
+      }
+
       setIsProcessing(false);
     }
   };
@@ -239,16 +373,16 @@ export default function CompressPdf({
   if (isProcessing) {
     return LoadingComponent ? (
       <LoadingComponent
-        title="Optimizing PDF"
-        description="Rebuilding your PDF document using structural optimization while preserving its pages."
-        step="Optimizing PDF structure and verifying output..."
+        title="Compressing PDF"
+        description="Rendering and compressing each PDF page according to your selected quality."
+        step="Optimizing page images and rebuilding PDF..."
       />
     ) : (
       <div className="mt-8 rounded-2xl border border-slate-800 bg-[#111a2b] p-8 text-center">
         <LoaderCircle className="mx-auto h-8 w-8 animate-spin text-blue-400" />
 
         <p className="mt-3 text-sm text-slate-300">
-          Optimizing your PDF...
+          Compressing your PDF...
         </p>
       </div>
     );
@@ -281,7 +415,7 @@ export default function CompressPdf({
           </h2>
 
           <p className="mt-1 text-xs text-slate-400">
-            Optimize your PDF document without rasterizing its pages.
+            Reduce PDF size by controlling image quality and resolution.
           </p>
         </div>
 
@@ -315,25 +449,87 @@ export default function CompressPdf({
 
       </div>
 
-      {/* OPTIMIZATION INFORMATION */}
+      {/* QUALITY CONTROL */}
+
+      <div className="mb-5 rounded-xl border border-slate-800 bg-[#0b1322] p-4">
+
+        <div className="mb-4 flex items-center justify-between">
+
+          <div>
+            <p className="text-sm font-semibold text-slate-200">
+              Compression quality
+            </p>
+
+            <p className="mt-1 text-xs text-slate-500">
+              Choose the balance between file size and clarity.
+            </p>
+          </div>
+
+          <span className="rounded-lg bg-blue-500/10 px-3 py-1.5 text-sm font-semibold text-blue-300">
+            {quality}%
+          </span>
+
+        </div>
+
+        <input
+          type="range"
+          min="20"
+          max="100"
+          step="5"
+          value={quality}
+          onChange={(event) => {
+            setQuality(Number(event.target.value));
+            setCompressionResult(null);
+            setProcessingError("");
+          }}
+          className="h-2 w-full cursor-pointer accent-blue-500"
+        />
+
+        <div className="mt-2 flex items-center justify-between text-[11px] text-slate-500">
+          <span>Smaller file</span>
+          <span>Better quality</span>
+        </div>
+
+        <div className="mt-4 flex items-center justify-between rounded-lg border border-slate-800 bg-[#111a2b] px-3 py-3">
+
+          <div>
+            <p className="text-xs font-medium text-slate-300">
+              {getQualityLabel()}
+            </p>
+
+            <p className="mt-1 text-[11px] text-slate-500">
+              {quality <= 40
+                ? "More compression, less image detail."
+                : quality <= 75
+                ? "Balanced compression and visual clarity."
+                : "Less compression, more image detail."}
+            </p>
+          </div>
+
+          <ShieldCheck className="h-5 w-5 text-blue-400" />
+
+        </div>
+
+      </div>
+
+      {/* COMPRESSION INFORMATION */}
 
       <div className="mb-5 rounded-xl border border-blue-500/20 bg-blue-500/5 p-4">
 
         <div className="flex items-start gap-3">
 
-          <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-blue-400" />
+          <Info className="mt-0.5 h-5 w-5 shrink-0 text-blue-400" />
 
           <div>
 
             <p className="text-sm font-medium text-blue-300">
-              Lossless structural optimization
+              How compression works
             </p>
 
             <p className="mt-1 text-xs leading-relaxed text-slate-400">
-              The PDF is rebuilt using object-stream optimization.
-              Page content is not converted into images, helping
-              preserve existing text, selectable content, and vector
-              elements.
+              Each PDF page is rendered and converted into a JPEG image.
+              The selected quality controls image resolution and JPEG
+              compression before the pages are rebuilt into a PDF.
             </p>
 
           </div>
@@ -344,16 +540,20 @@ export default function CompressPdf({
 
       {/* IMPORTANT LIMITATION */}
 
-      <div className="mb-5 flex items-start gap-3 rounded-xl border border-slate-700 bg-[#0b1322] p-4">
+      <div className="mb-5 rounded-xl border border-amber-500/20 bg-amber-500/5 p-4">
 
-        <Info className="mt-0.5 h-5 w-5 shrink-0 text-slate-400" />
+        <div className="flex items-start gap-3">
 
-        <p className="text-xs leading-relaxed text-slate-400">
-          Actual size reduction depends on the original PDF structure.
-          Already optimized PDFs or PDFs containing large embedded
-          images may show little or no reduction. This method does not
-          downsample or recompress embedded images.
-        </p>
+          <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-amber-400" />
+
+          <p className="text-xs leading-relaxed text-slate-400">
+            This compression method rasterizes PDF pages. Text will
+            no longer be selectable or searchable, and links, forms,
+            annotations, and other interactive elements will not be
+            retained. Original page appearance is converted into images.
+          </p>
+
+        </div>
 
       </div>
 
@@ -380,33 +580,26 @@ export default function CompressPdf({
 
             <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-amber-400" />
 
-            <div>
+            <div className="min-w-0 flex-1">
 
               <p className="text-sm font-semibold text-amber-300">
                 No size reduction achieved
               </p>
 
               <p className="mt-2 text-xs leading-relaxed text-slate-400">
-                This PDF is already efficiently structured, or its
-                content does not benefit from this optimization method.
-                Your original document has not been replaced.
+                The generated PDF is not smaller than the original.
+                Try a lower quality setting to increase compression.
               </p>
 
               <div className="mt-3 flex items-center justify-between text-xs">
-                <span className="text-slate-500">
-                  Original file size
-                </span>
-
+                <span className="text-slate-500">Original size</span>
                 <span className="font-medium text-slate-300">
                   {formatBytes(compressionResult.originalSize)}
                 </span>
               </div>
 
               <div className="mt-2 flex items-center justify-between text-xs">
-                <span className="text-slate-500">
-                  Optimized file size
-                </span>
-
+                <span className="text-slate-500">Generated size</span>
                 <span className="font-medium text-slate-300">
                   {formatBytes(compressionResult.optimizedSize)}
                 </span>
@@ -419,7 +612,7 @@ export default function CompressPdf({
         </div>
       )}
 
-      {/* SUCCESSFUL COMPRESSION DETAILS */}
+      {/* SUCCESSFUL COMPRESSION */}
 
       {compressionResult?.reduced && (
         <div className="mb-5 rounded-xl border border-emerald-500/20 bg-emerald-500/5 p-4">
@@ -429,7 +622,7 @@ export default function CompressPdf({
             <CheckCircle2 className="h-5 w-5 text-emerald-400" />
 
             <p className="text-sm font-semibold text-emerald-300">
-              Optimization completed
+              Compression completed
             </p>
 
           </div>
@@ -448,7 +641,7 @@ export default function CompressPdf({
 
             <div className="rounded-lg bg-[#0b1322] p-3">
               <p className="text-[11px] text-slate-500">
-                Optimized size
+                Compressed size
               </p>
 
               <p className="mt-1 text-sm font-semibold text-emerald-300">
@@ -480,6 +673,10 @@ export default function CompressPdf({
 
           </div>
 
+          <p className="mt-3 text-[11px] text-slate-500">
+            Quality setting used: {compressionResult.quality}%
+          </p>
+
         </div>
       )}
 
@@ -498,10 +695,8 @@ export default function CompressPdf({
         "
       >
         <Minimize2 className="h-5 w-5" />
-        Optimize PDF
+        Compress PDF
       </button>
-
-     
 
     </section>
   );

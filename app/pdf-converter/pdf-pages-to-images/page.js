@@ -1,4 +1,4 @@
-import PDFTool from "../../../components/pdf-converter";
+﻿import PDFMain from "../../../components/pdf/main";
 
 export const metadata = {
   title: "PDF Pages To Images Online | DigiTool",
@@ -6,5 +6,5 @@ export const metadata = {
 };
 
 export default function Page() {
-  return <PDFTool tool="pdf-pages-to-images" />;
+  return <PDFMain />;
 }

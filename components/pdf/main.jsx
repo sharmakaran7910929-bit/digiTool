@@ -21,6 +21,7 @@ import {
   Settings2,
   FilePlus2,
 } from "lucide-react";
+import AddToPdf from "./add-to-pdf";
 
 import ImageToPdf from "./image-to-pdf";
 import * as pdfjsLib from "pdfjs-dist";
@@ -100,7 +101,15 @@ const PDF_TOOLS = [
     accept: ".pdf,application/pdf",
     multiple: false,
     fileType: "pdf",
-  },
+  },{
+  id: "add-to-pdf",
+  title: "Add to Existing PDF",
+description: "Insert Word documents and images into an existing PDF as additional pages.",  icon: FilePlus2,
+  category: "PDF Organization",
+  accept: ".pdf,application/pdf",
+  multiple: false,
+  fileType: "pdf",
+},
 ];
 
 
@@ -122,6 +131,8 @@ const ACCEPTED_IMAGE_EXTENSIONS = [
   ".webp",
   ".avif",
 ];
+
+
 
 
 // ============================================================
@@ -169,93 +180,49 @@ const isValidPdf = (file) => {
 // TOOL SELECTOR
 // ============================================================
 
+
 function ToolSelector({ selectedTool, onSelect }) {
+  const tools = [
+    { id: "images-to-pdf", label: "Img to PDF", icon: FileImage },
+    { id: "pdf-to-images", label: "PDF to Img", icon: Images },
+    { id: "split-pdf", label: "Split PDF", icon: Scissors },
+    { id: "merge-pdf", label: "Merge PDF", icon: Combine },
+    { id: "rotate-pdf", label: "Rotate PDF", icon: RotateCw },
+    { id: "compress-pdf", label: "Compress", icon: Minimize2 },
+    { id: "add-to-pdf", label: "Add to PDF", icon: FilePlus2 },
+  ];
+
   return (
-    <section className="mb-8">
+    <div className="sticky top-0 z-50 -mx-4 px-4 sm:-mx-6 sm:px-6">
+      <div className="border-y border-slate-700/70 bg-[#080d19]/95 shadow-lg backdrop-blur-xl">
+        <div className="grid grid-cols-2 gap-2 py-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-7">
+          {tools.map((tool) => {
+            const Icon = tool.icon;
+            const active = selectedTool === tool.id;
 
-      <div className="mb-5">
-        <p className="text-xs font-semibold uppercase tracking-[0.18em] text-blue-400 mb-2">
-          PDF Workspace
-        </p>
-
-        <h2 className="text-2xl sm:text-5xl font-bold  text-center">
-          <TypingGradientText
-texts={[
-  'Convert Images to PDF',
-  'Convert PDF to Images',
-  'Merge PDFs into one PDF',
-  'Split Or Extract What You Need',
-  'Rotate PDF Pages Easily',
-  'Compress PDF with quality'
-]}
-
-typingSpeed={100}
-
-deletingSpeed={50}
-          />
-        </h2>
-
-        <p className="text-sm text-slate-400 mt-1">
-          Select an operation to get started.
-        </p>
-      </div>
-
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-
-        {PDF_TOOLS.map((tool) => {
-          const Icon = tool.icon;
-          const active = selectedTool === tool.id;
-
-          return (
-            <button
-              key={tool.id}
-              type="button"
-              onClick={() => onSelect(tool.id)}
-              aria-pressed={active}
-              className={`
-                relative group text-left p-4 rounded-2xl
-                border transition-all duration-200
-                ${
+            return (
+              <button
+                key={tool.id}
+                type="button"
+                onClick={() => onSelect(tool.id)}
+                aria-pressed={active}
+                className={`flex min-w-0 items-center justify-center gap-2 rounded-lg border px-2 py-3 text-xs font-medium transition-all duration-200 sm:text-sm ${
                   active
-                    ? "border-blue-500 bg-blue-500/10 shadow-lg shadow-blue-950/30"
-                    : "border-slate-800 bg-[#111a2b] hover:border-slate-600 hover:bg-[#17243a]"
-                }
-              `}
-            >
-              {active && (
-                <span className="absolute top-3 right-3">
-                  <CheckCircle2 className="w-4 h-4 text-blue-400" />
-                </span>
-              )}
-
-              <div
-                className={`
-                  w-11 h-11 rounded-xl flex items-center justify-center mb-4
-                  ${
-                    active
-                      ? "bg-blue-500/20 text-blue-300"
-                      : "bg-slate-800 text-slate-300 group-hover:bg-slate-700"
-                  }
-                `}
+                    ? "border-blue-500/40 bg-blue-500/15 text-blue-400 shadow-sm shadow-blue-500/10"
+                    : "border-transparent text-slate-400 hover:border-slate-700 hover:bg-slate-800/80 hover:text-white"
+                }`}
               >
-                <Icon className="w-5 h-5" />
-              </div>
-
-              <h3 className="text-sm font-semibold text-white leading-snug">
-                {tool.title}
-              </h3>
-
-              <p className="text-[11px] text-slate-500 mt-2">
-                {tool.category}
-              </p>
-            </button>
-          );
-        })}
-
+                <Icon className="h-4 w-4 shrink-0 sm:h-[18px] sm:w-[18px]" />
+                <span className="truncate">{tool.label}</span>
+              </button>
+            );
+          })}
+        </div>
       </div>
-    </section>
+    </div>
   );
 }
+
 
 
 // ============================================================
@@ -1229,6 +1196,33 @@ export default function PDFMain({ toolComponents = {} }) {
     resetOutput();
   };
 
+  //---------------------------
+// Reporting
+  //---------------------------
+  const reportPdfActivity = (event, errorMessage = null) => {
+  const timezone =
+    Intl.DateTimeFormat().resolvedOptions().timeZone || "Unknown";
+
+  const localTime = new Date().toLocaleString();
+
+  fetch("/api/pdf-activity", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    keepalive: true,
+    body: JSON.stringify({
+      event,
+      conversion: activeTool?.title || "Unknown",
+      timezone,
+      localTime,
+      error_desc: errorMessage,
+    }),
+  }).catch((error) => {
+    // Never interrupt the PDF operation if reporting fails.
+    console.error("PDF activity reporting failed:", error);
+  });
+};
   // ----------------------------------------------------------
   // CHILD COMPONENT SUCCESS CALLBACK
   // ----------------------------------------------------------
@@ -1243,6 +1237,8 @@ export default function PDFMain({ toolComponents = {} }) {
 
     setError("");
     setSuccess(true);
+      reportPdfActivity("tool_completed");
+
   };
 
   // ----------------------------------------------------------
@@ -1253,6 +1249,8 @@ export default function PDFMain({ toolComponents = {} }) {
     setOutput(null);
     setSuccess(false);
     setError(message);
+      reportPdfActivity("tool_failed", message);
+
   };
 
   // ----------------------------------------------------------
@@ -1265,9 +1263,7 @@ export default function PDFMain({ toolComponents = {} }) {
   // Create a fresh URL for this download.
   const downloadUrl = URL.createObjectURL(output.blob);
 
-  const filename = output.filename?.endsWith(".pdf")
-    ? output.filename
-    : `${output.filename || "document"}.pdf`;
+ const filename = output.filename || "download";
 
   const link = document.createElement("a");
 
@@ -1296,7 +1292,7 @@ export default function PDFMain({ toolComponents = {} }) {
   "merge-pdf": MergePdf,
 "rotate-pdf": RotatePdf,
   "compress-pdf": CompressPdf,
-
+"add-to-pdf": AddToPdf,
   ...toolComponents,
 };
 

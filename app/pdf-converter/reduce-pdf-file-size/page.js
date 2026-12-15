@@ -1,4 +1,4 @@
-import PDFTool from "../../../components/pdf-converter";
+﻿import PDFMain from "../../../components/pdf/main";
 
 export const metadata = {
   title: "Reduce PDF File Size Online | DigiTool",
@@ -6,5 +6,5 @@ export const metadata = {
 };
 
 export default function Page() {
-  return <PDFTool tool="reduce-pdf-file-size" />;
+  return <PDFMain />;
 }
