@@ -1,4 +1,4 @@
-const BASE_URL = "https://www.digitool.pricetag.co.in";
+const BASE_URL = "https://www.digitool.co.in";
 
 export default function robots() {
   return {
