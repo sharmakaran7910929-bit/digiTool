@@ -6,7 +6,7 @@ const BASE_URL = "https://www.digitool.co.in";
 const APP_DIR = path.join(process.cwd(), "app");
 
 function discoverPages(directory, route = "") {
-  const entries = fs.readdirSync(directory, {
+  const entries = fs.readdirSync(directory, { 
     withFileTypes: true,
   });
 
