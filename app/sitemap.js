@@ -2,7 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-const BASE_URL = "https://www.digitool.pricetag.co.in";
+const BASE_URL = "https://www.digitool.co.in";
 const APP_DIR = path.join(process.cwd(), "app");
 
 function discoverPages(directory, route = "") {
