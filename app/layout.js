@@ -15,7 +15,7 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata = {
-  title: "DigitalTool | Online Image and PDF Tools",
+  title: "DigiTool | Online Image and PDF Tools",
   description:
     "Compress, resize, and convert images. Merge, split, and manage PDF documents with practical online tools.",
      icons: {
