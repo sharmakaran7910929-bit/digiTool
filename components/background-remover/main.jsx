@@ -1,7 +1,7 @@
 
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Image as ImageIcon,
   Palette,
@@ -28,13 +28,12 @@ import {
   Move,
   SlidersHorizontal,
   Download,
-  Eye,
 } from "lucide-react";
 
 import BackgroundChanger from "./BackgroundChanger";
-
+import ObjectRemover from "./ObjectRemover";
 // ============================================================
-// IMAGE TOOL CONFIGURATION
+// CONFIGURATION
 // ============================================================
 
 export const IMAGE_TOOLS = [
@@ -96,6 +95,14 @@ export const IMAGE_TOOLS = [
   },
 ];
 
+const SELECTION_TOOLS = [
+  { id: "move", label: "Move", icon: Move },
+  { id: "brush", label: "Brush", icon: Brush },
+  { id: "eraser", label: "Eraser", icon: Eraser },
+  { id: "rectangle", label: "Rectangle", icon: Square },
+  { id: "lasso", label: "Lasso", icon: Lasso },
+];
+
 const ACCEPTED_TYPES = [
   "image/jpeg",
   "image/png",
@@ -110,6 +117,8 @@ const ACCEPTED_EXTENSIONS = [
   "webp",
   "avif",
 ];
+
+const MAX_HISTORY = 30;
 
 const formatSize = (bytes) => {
   if (!bytes) return "0 KB";
@@ -209,13 +218,6 @@ function ToolSelector({ selectedTool, onSelect }) {
 // LEFT TOOLBAR
 // ============================================================
 
-const SELECTION_TOOLS = [
-  { id: "move", label: "Move", icon: Move },
-  { id: "brush", label: "Brush", icon: Brush },
-  { id: "rectangle", label: "Rectangle", icon: Square },
-  { id: "lasso", label: "Lasso", icon: Lasso },
-];
-
 function LeftToolbar({ activeTool, onChange, disabled }) {
   return (
     <div className="flex gap-2 overflow-x-auto border-b border-slate-800 bg-[#0c1422] p-3 lg:flex-col lg:border-b-0 lg:border-r lg:p-3">
@@ -259,10 +261,8 @@ function LeftToolbar({ activeTool, onChange, disabled }) {
 // Black = unselected
 //
 // DISPLAY MASK:
+// White/opaque = selected
 // Transparent = unselected
-// White = selected
-//
-// These two masks are deliberately separate.
 // ============================================================
 
 function ImageCanvas({
@@ -272,9 +272,9 @@ function ImageCanvas({
   selectionTool,
   brushSize,
   selectionRef,
-  selectionResetKey,
+  selectionHistory,
   onMaskReady,
-  onSelectionChange,
+  onCommitAction,
 }) {
   const [imageReady, setImageReady] = useState(false);
   const [zoom, setZoom] = useState(100);
@@ -286,6 +286,129 @@ function ImageCanvas({
   const drawingRef = useRef(false);
   const startRef = useRef(null);
   const pointsRef = useRef([]);
+
+  // ----------------------------------------------------------
+  // DRAW ON PROCESSING AND DISPLAY MASKS
+  // ----------------------------------------------------------
+
+  const drawMaskLine = useCallback((from, to, mode = "brush", size = 30) => {
+    const processingMask = maskRef.current;
+    const displayMask = displayMaskRef.current;
+
+    if (!processingMask || !displayMask) return;
+
+    const radius = Math.max(1, size / 2);
+
+    // Processing mask
+    const processingCtx = processingMask.getContext("2d");
+
+    processingCtx.save();
+    processingCtx.globalCompositeOperation = "source-over";
+    processingCtx.strokeStyle =
+      mode === "eraser" ? "#000000" : "#ffffff";
+    processingCtx.fillStyle =
+      mode === "eraser" ? "#000000" : "#ffffff";
+    processingCtx.lineWidth = Math.max(1, size);
+    processingCtx.lineCap = "round";
+    processingCtx.lineJoin = "round";
+
+    processingCtx.beginPath();
+    processingCtx.moveTo(from.x, from.y);
+    processingCtx.lineTo(to.x, to.y);
+    processingCtx.stroke();
+
+    processingCtx.beginPath();
+    processingCtx.arc(from.x, from.y, radius, 0, Math.PI * 2);
+    processingCtx.fill();
+    processingCtx.restore();
+
+    // Display mask
+    const displayCtx = displayMask.getContext("2d");
+
+    displayCtx.save();
+
+    if (mode === "eraser") {
+      displayCtx.globalCompositeOperation = "destination-out";
+    } else {
+      displayCtx.globalCompositeOperation = "source-over";
+      displayCtx.fillStyle = "#ffffff";
+      displayCtx.strokeStyle = "#ffffff";
+    }
+
+    displayCtx.lineWidth = Math.max(1, size);
+    displayCtx.lineCap = "round";
+    displayCtx.lineJoin = "round";
+
+    displayCtx.beginPath();
+    displayCtx.moveTo(from.x, from.y);
+    displayCtx.lineTo(to.x, to.y);
+    displayCtx.stroke();
+
+    displayCtx.beginPath();
+    displayCtx.arc(from.x, from.y, radius, 0, Math.PI * 2);
+    displayCtx.fill();
+
+    displayCtx.restore();
+  }, []);
+
+  // ----------------------------------------------------------
+  // RENDER BLUE SELECTION OVERLAY
+  // ----------------------------------------------------------
+
+  const renderOverlay = useCallback(() => {
+    const overlay = selectionRef.current;
+    const displayMask = displayMaskRef.current;
+
+    if (!overlay || !displayMask) return;
+
+    const ctx = overlay.getContext("2d");
+
+    ctx.clearRect(0, 0, overlay.width, overlay.height);
+    ctx.drawImage(displayMask, 0, 0);
+
+    ctx.globalCompositeOperation = "source-in";
+    ctx.fillStyle = "rgba(59, 130, 246, 0.48)";
+    ctx.fillRect(0, 0, overlay.width, overlay.height);
+
+    ctx.globalCompositeOperation = "source-over";
+  }, [selectionRef]);
+
+  // ----------------------------------------------------------
+  // LASSO HELPERS
+  // ----------------------------------------------------------
+
+  const drawLassoPath = useCallback((ctx, points, closePath = false) => {
+    if (!points?.length) return;
+
+    ctx.beginPath();
+    ctx.moveTo(points[0].x, points[0].y);
+
+    points.slice(1).forEach((point) => {
+      ctx.lineTo(point.x, point.y);
+    });
+
+    if (closePath) ctx.closePath();
+  }, []);
+
+  const drawLassoPreview = useCallback(() => {
+    const overlay = selectionRef.current;
+
+    if (!overlay) return;
+
+    renderOverlay();
+
+    const ctx = overlay.getContext("2d");
+
+    ctx.save();
+    ctx.strokeStyle = "#93c5fd";
+    ctx.lineWidth = 3;
+    ctx.setLineDash([7, 5]);
+
+    drawLassoPath(ctx, pointsRef.current);
+    ctx.stroke();
+
+    ctx.restore();
+  }, [drawLassoPath, renderOverlay, selectionRef]);
 
   // ----------------------------------------------------------
   // GET ORIGINAL IMAGE COORDINATES
@@ -308,7 +431,6 @@ function ImageCanvas({
           ((event.clientX - rect.left) / rect.width) * canvas.width
         )
       ),
-
       y: Math.max(
         0,
         Math.min(
@@ -320,102 +442,117 @@ function ImageCanvas({
   };
 
   // ----------------------------------------------------------
-  // DRAW TO BOTH MASKS
+  // REPLAY SELECTION HISTORY
   // ----------------------------------------------------------
 
-  const drawMaskLine = (from, to) => {
+  useEffect(() => {
+    if (!imageReady) return;
+
     const processingMask = maskRef.current;
     const displayMask = displayMaskRef.current;
 
     if (!processingMask || !displayMask) return;
 
-    const radius = Math.max(1, brushSize / 2);
+    const processingCtx = processingMask.getContext("2d");
+    const displayCtx = displayMask.getContext("2d");
 
-    [processingMask, displayMask].forEach((mask) => {
-      const ctx = mask.getContext("2d");
+    const clearMasks = () => {
+      processingCtx.save();
+      processingCtx.globalCompositeOperation = "source-over";
+      processingCtx.fillStyle = "#000000";
+      processingCtx.fillRect(
+        0,
+        0,
+        processingMask.width,
+        processingMask.height
+      );
+      processingCtx.restore();
 
-      ctx.save();
+      displayCtx.clearRect(
+        0,
+        0,
+        displayMask.width,
+        displayMask.height
+      );
+    };
 
-      ctx.globalCompositeOperation = "source-over";
-      ctx.strokeStyle = "#ffffff";
-      ctx.fillStyle = "#ffffff";
-      ctx.lineWidth = Math.max(1, brushSize);
-      ctx.lineCap = "round";
-      ctx.lineJoin = "round";
+    const applyAction = (action) => {
+      if (action.type === "clear") {
+        clearMasks();
+        return;
+      }
 
-      ctx.beginPath();
-      ctx.moveTo(from.x, from.y);
-      ctx.lineTo(to.x, to.y);
-      ctx.stroke();
+      if (action.type === "brush" || action.type === "eraser") {
+        const points = action.points || [];
 
-      ctx.beginPath();
-      ctx.arc(from.x, from.y, radius, 0, Math.PI * 2);
-      ctx.fill();
+        if (!points.length) return;
 
-      ctx.restore();
-    });
-  };
+        const size = action.brushSize || 30;
 
-  // ----------------------------------------------------------
-  // RENDER BLUE SELECTION OVERLAY
-  // ----------------------------------------------------------
+        if (points.length === 1) {
+          drawMaskLine(points[0], points[0], action.type, size);
+          return;
+        }
 
-  const renderOverlay = () => {
-    const overlay = selectionRef.current;
-    const displayMask = displayMaskRef.current;
+        for (let i = 1; i < points.length; i++) {
+          drawMaskLine(
+            points[i - 1],
+            points[i],
+            action.type,
+            size
+          );
+        }
 
-    if (!overlay || !displayMask) return;
+        return;
+      }
 
-    const ctx = overlay.getContext("2d");
+      if (action.type === "rectangle") {
+        [processingMask, displayMask].forEach((mask) => {
+          const ctx = mask.getContext("2d");
 
-    ctx.clearRect(0, 0, overlay.width, overlay.height);
+          ctx.save();
+          ctx.globalCompositeOperation = "source-over";
+          ctx.fillStyle = "#ffffff";
+          ctx.fillRect(
+            action.x,
+            action.y,
+            action.width,
+            action.height
+          );
+          ctx.restore();
+        });
 
-    ctx.drawImage(displayMask, 0, 0);
+        return;
+      }
 
-    ctx.globalCompositeOperation = "source-in";
-    ctx.fillStyle = "rgba(59, 130, 246, 0.48)";
-    ctx.fillRect(0, 0, overlay.width, overlay.height);
+      if (action.type === "lasso") {
+        [processingMask, displayMask].forEach((mask) => {
+          const ctx = mask.getContext("2d");
 
-    ctx.globalCompositeOperation = "source-over";
-  };
+          ctx.save();
+          ctx.globalCompositeOperation = "source-over";
+          ctx.fillStyle = "#ffffff";
 
-  // ----------------------------------------------------------
-  // LASSO HELPERS
-  // ----------------------------------------------------------
+          drawLassoPath(ctx, action.points, true);
+          ctx.fill();
 
-  const drawLassoPath = (ctx, points, closePath = false) => {
-    if (!points.length) return;
+          ctx.restore();
+        });
+      }
+    };
 
-    ctx.beginPath();
-    ctx.moveTo(points[0].x, points[0].y);
+    clearMasks();
 
-    points.slice(1).forEach((point) => {
-      ctx.lineTo(point.x, point.y);
-    });
-
-    if (closePath) ctx.closePath();
-  };
-
-  const drawLassoPreview = () => {
-    const overlay = selectionRef.current;
-
-    if (!overlay) return;
+    selectionHistory.forEach(applyAction);
 
     renderOverlay();
-
-    const ctx = overlay.getContext("2d");
-
-    ctx.save();
-
-    ctx.strokeStyle = "#93c5fd";
-    ctx.lineWidth = 3;
-    ctx.setLineDash([7, 5]);
-
-    drawLassoPath(ctx, pointsRef.current);
-    ctx.stroke();
-
-    ctx.restore();
-  };
+  }, [
+    selectionHistory,
+    imageReady,
+    drawMaskLine,
+    drawLassoPath,
+    renderOverlay,
+  ]);
 
   // ----------------------------------------------------------
   // POINTER DOWN
@@ -437,10 +574,9 @@ function ImageCanvas({
 
     canvas.setPointerCapture(event.pointerId);
 
-    if (selectionTool === "brush") {
-      drawMaskLine(point, point);
+    if (selectionTool === "brush" || selectionTool === "eraser") {
+      drawMaskLine(point, point, selectionTool, brushSize);
       renderOverlay();
-      onSelectionChange?.();
     }
   };
 
@@ -456,22 +592,31 @@ function ImageCanvas({
     if (!point) return;
 
     const overlay = selectionRef.current;
+
+    if (!overlay) return;
+
     const ctx = overlay.getContext("2d");
 
-    if (selectionTool === "brush") {
-      const previous =
-        pointsRef.current[pointsRef.current.length - 1];
+    // Brush and eraser
+    if (selectionTool === "brush" || selectionTool === "eraser") {
+      const previous = pointsRef.current[pointsRef.current.length - 1];
 
-      drawMaskLine(previous, point);
+      if (!previous) return;
+
+      drawMaskLine(previous, point, selectionTool, brushSize);
       pointsRef.current.push(point);
 
       renderOverlay();
+      return;
     }
 
+    // Rectangle preview
     if (selectionTool === "rectangle") {
       renderOverlay();
 
       const start = startRef.current;
+
+      if (!start) return;
 
       const x = Math.min(start.x, point.x);
       const y = Math.min(start.y, point.y);
@@ -489,8 +634,10 @@ function ImageCanvas({
       ctx.strokeRect(x, y, width, height);
 
       ctx.restore();
+      return;
     }
 
+    // Lasso: record every pointer movement
     if (selectionTool === "lasso") {
       pointsRef.current.push(point);
       drawLassoPreview();
@@ -506,7 +653,6 @@ function ImageCanvas({
 
     const processingMask = maskRef.current;
     const displayMask = displayMaskRef.current;
-
     const endPoint = getPoint(event);
 
     if (!processingMask || !displayMask) {
@@ -514,34 +660,91 @@ function ImageCanvas({
       return;
     }
 
-    if (selectionTool === "rectangle" && endPoint) {
-      const start = startRef.current;
+    // Brush and eraser
+    if (
+      (selectionTool === "brush" || selectionTool === "eraser") &&
+      pointsRef.current.length
+    ) {
+      const lastPoint = pointsRef.current[pointsRef.current.length - 1];
 
-      const x = Math.min(start.x, endPoint.x);
-      const y = Math.min(start.y, endPoint.y);
-      const width = Math.abs(endPoint.x - start.x);
-      const height = Math.abs(endPoint.y - start.y);
+      if (
+        endPoint &&
+        (endPoint.x !== lastPoint.x || endPoint.y !== lastPoint.y)
+      ) {
+        drawMaskLine(lastPoint, endPoint, selectionTool, brushSize);
+        pointsRef.current.push(endPoint);
+      }
 
-      [processingMask, displayMask].forEach((mask) => {
-        const ctx = mask.getContext("2d");
-
-        ctx.fillStyle = "#ffffff";
-        ctx.fillRect(x, y, width, height);
+      onCommitAction?.({
+        type: selectionTool,
+        points: [...pointsRef.current],
+        brushSize,
       });
     }
 
-    if (
-      selectionTool === "lasso" &&
-      pointsRef.current.length > 2
-    ) {
-      [processingMask, displayMask].forEach((mask) => {
-        const ctx = mask.getContext("2d");
+    // Rectangle
+    if (selectionTool === "rectangle" && endPoint) {
+      const start = startRef.current;
 
-        drawLassoPath(ctx, pointsRef.current, true);
+      if (start) {
+        const x = Math.min(start.x, endPoint.x);
+        const y = Math.min(start.y, endPoint.y);
+        const width = Math.abs(endPoint.x - start.x);
+        const height = Math.abs(endPoint.y - start.y);
 
-        ctx.fillStyle = "#ffffff";
-        ctx.fill();
-      });
+        if (width > 0 && height > 0) {
+          [processingMask, displayMask].forEach((mask) => {
+            const ctx = mask.getContext("2d");
+
+            ctx.save();
+            ctx.globalCompositeOperation = "source-over";
+            ctx.fillStyle = "#ffffff";
+            ctx.fillRect(x, y, width, height);
+            ctx.restore();
+          });
+
+          onCommitAction?.({
+            type: "rectangle",
+            x,
+            y,
+            width,
+            height,
+          });
+        }
+      }
+    }
+
+    // Lasso
+    if (selectionTool === "lasso") {
+      const lastPoint = pointsRef.current[pointsRef.current.length - 1];
+
+      if (
+        endPoint &&
+        lastPoint &&
+        (endPoint.x !== lastPoint.x || endPoint.y !== lastPoint.y)
+      ) {
+        pointsRef.current.push(endPoint);
+      }
+
+      if (pointsRef.current.length > 2) {
+        [processingMask, displayMask].forEach((mask) => {
+          const ctx = mask.getContext("2d");
+
+          ctx.save();
+          ctx.globalCompositeOperation = "source-over";
+          ctx.fillStyle = "#ffffff";
+
+          drawLassoPath(ctx, pointsRef.current, true);
+          ctx.fill();
+
+          ctx.restore();
+        });
+
+        onCommitAction?.({
+          type: "lasso",
+          points: [...pointsRef.current],
+        });
+      }
     }
 
     drawingRef.current = false;
@@ -549,7 +752,6 @@ function ImageCanvas({
     pointsRef.current = [];
 
     renderOverlay();
-    onSelectionChange?.();
   };
 
   // ----------------------------------------------------------
@@ -566,7 +768,6 @@ function ImageCanvas({
 
     const processingCtx = processingMask.getContext("2d");
 
-    // Processing mask: black means unselected.
     processingCtx.fillStyle = "#000000";
     processingCtx.fillRect(
       0,
@@ -580,7 +781,6 @@ function ImageCanvas({
     displayMask.width = image.naturalWidth;
     displayMask.height = image.naturalHeight;
 
-    // Display mask starts completely transparent.
     displayMask.getContext("2d").clearRect(
       0,
       0,
@@ -593,52 +793,28 @@ function ImageCanvas({
 
     const overlay = selectionRef.current;
 
-    overlay.width = image.naturalWidth;
-    overlay.height = image.naturalHeight;
+    if (overlay) {
+      overlay.width = image.naturalWidth;
+      overlay.height = image.naturalHeight;
 
-    overlay.getContext("2d").clearRect(
-      0,
-      0,
-      overlay.width,
-      overlay.height
-    );
+      overlay.getContext("2d").clearRect(
+        0,
+        0,
+        overlay.width,
+        overlay.height
+      );
+    }
 
     onMaskReady?.(processingMask);
+
+    drawingRef.current = false;
+    startRef.current = null;
+    pointsRef.current = [];
 
     setImageReady(true);
     setZoom(100);
     setShowResult(false);
   };
-
-  // ----------------------------------------------------------
-  // RESET INTERNAL DISPLAY MASK
-  // ----------------------------------------------------------
-
-  useEffect(() => {
-    const displayMask = displayMaskRef.current;
-    const processingMask = maskRef.current;
-
-    if (!displayMask || !processingMask) return;
-
-    displayMask.getContext("2d").clearRect(
-      0,
-      0,
-      displayMask.width,
-      displayMask.height
-    );
-
-    const ctx = processingMask.getContext("2d");
-
-    ctx.fillStyle = "#000000";
-    ctx.fillRect(
-      0,
-      0,
-      processingMask.width,
-      processingMask.height
-    );
-
-    renderOverlay();
-  }, [selectionResetKey]);
 
   // ----------------------------------------------------------
   // NEW IMAGE
@@ -652,6 +828,7 @@ function ImageCanvas({
     displayMaskRef.current = null;
 
     drawingRef.current = false;
+    startRef.current = null;
     pointsRef.current = [];
   }, [previewUrl]);
 
@@ -663,13 +840,15 @@ function ImageCanvas({
     setShowResult(Boolean(processedPreviewUrl));
   }, [processedPreviewUrl]);
 
+  // ----------------------------------------------------------
+  // UI
+  // ----------------------------------------------------------
+
   return (
     <div className="flex min-h-[420px] flex-1 flex-col bg-[#080d19]">
-
       {/* CANVAS TOOLBAR */}
 
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 bg-[#0c1422] px-4 py-3">
-
         <div className="flex items-center gap-2 text-xs text-slate-400">
           <span
             className={`h-2 w-2 rounded-full ${
@@ -677,11 +856,14 @@ function ImageCanvas({
             }`}
           />
 
-          {showResult ? "Processed result" : imageReady ? "Image loaded" : "Preparing workspace"}
+          {showResult
+            ? "Processed result"
+            : imageReady
+              ? "Image loaded"
+              : "Preparing workspace"}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-
           {processedPreviewUrl && (
             <div className="flex items-center gap-1 rounded-lg border border-slate-700 bg-[#080d19] p-1">
               <button
@@ -711,10 +893,9 @@ function ImageCanvas({
           )}
 
           <div className="flex items-center gap-1">
-
             <button
               type="button"
-              onClick={() => setZoom((v) => Math.max(25, v - 25))}
+              onClick={() => setZoom((value) => Math.max(25, value - 25))}
               className="rounded-lg p-2 text-slate-400 hover:bg-slate-800 hover:text-white"
               aria-label="Zoom out"
             >
@@ -727,7 +908,7 @@ function ImageCanvas({
 
             <button
               type="button"
-              onClick={() => setZoom((v) => Math.min(200, v + 25))}
+              onClick={() => setZoom((value) => Math.min(200, value + 25))}
               className="rounded-lg p-2 text-slate-400 hover:bg-slate-800 hover:text-white"
               aria-label="Zoom in"
             >
@@ -742,7 +923,6 @@ function ImageCanvas({
             >
               <Maximize className="h-4 w-4" />
             </button>
-
           </div>
         </div>
       </div>
@@ -750,7 +930,6 @@ function ImageCanvas({
       {/* IMAGE WORKSPACE */}
 
       <div className="flex flex-1 items-center justify-center overflow-auto p-4 sm:p-6">
-
         <div
           className="relative inline-block max-w-full overflow-hidden rounded-lg border border-slate-700/70 bg-[#111b2b] shadow-2xl"
           style={{
@@ -758,7 +937,6 @@ function ImageCanvas({
             transformOrigin: "center",
           }}
         >
-
           {showResult && processedPreviewUrl ? (
             <img
               src={processedPreviewUrl}
@@ -787,24 +965,23 @@ function ImageCanvas({
                     ? "pointer-events-none"
                     : "cursor-crosshair"
                 }`}
-                style={{
-                  touchAction: "none",
-                }}
+                style={{ touchAction: "none" }}
               />
             </>
           )}
-
         </div>
       </div>
 
       {/* TOOL INSTRUCTIONS */}
 
       <div className="border-t border-slate-800 px-4 py-2.5 text-center text-[10px] text-slate-500">
-
         {showResult && "You are viewing the processed image result."}
 
         {!showResult && selectionTool === "brush" &&
           "Drag over the subject to select only the painted area."}
+
+        {!showResult && selectionTool === "eraser" &&
+          "Drag over selected areas to erase parts of your selection."}
 
         {!showResult && selectionTool === "rectangle" &&
           "Click and drag to select a rectangular area."}
@@ -814,7 +991,6 @@ function ImageCanvas({
 
         {!showResult && selectionTool === "move" &&
           "Choose a selection tool to mark an area."}
-
       </div>
     </div>
   );
@@ -833,11 +1009,10 @@ function SettingsPanel({
   selectionCount,
   children,
 }) {
-  const showBrush = selectionTool === "brush";
+  const showBrush = ["brush", "eraser"].includes(selectionTool);
 
   return (
     <aside className="w-full shrink-0 border-t border-slate-800 bg-[#0c1422] lg:w-[270px] lg:border-l lg:border-t-0">
-
       <div className="border-b border-slate-800 px-4 py-4">
         <div className="flex items-center gap-2">
           <SlidersHorizontal className="h-4 w-4 text-blue-400" />
@@ -849,7 +1024,6 @@ function SettingsPanel({
       </div>
 
       <div className="space-y-5 p-4">
-
         <div>
           <p className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
             Selected Tool
@@ -866,7 +1040,7 @@ function SettingsPanel({
           </div>
         </div>
 
-        {/* SHARED SELECTION SETTINGS */}
+        {/* SELECTION SETTINGS */}
 
         <div>
           <p className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
@@ -923,7 +1097,6 @@ function SettingsPanel({
           </p>
 
           <div className="space-y-2 rounded-xl border border-slate-800 bg-[#101827] p-3">
-
             <div className="flex justify-between gap-2 text-[11px]">
               <span className="text-slate-500">File</span>
 
@@ -941,13 +1114,12 @@ function SettingsPanel({
             </div>
 
             <div className="flex justify-between text-[11px]">
-              <span className="text-slate-500">Selection</span>
+              <span className="text-slate-500">Selection edits</span>
 
               <span className="text-slate-300">
-                {selectionCount > 0 ? "Created" : "None"}
+                {selectionCount > 0 ? selectionCount : "None"}
               </span>
             </div>
-
           </div>
         </div>
 
@@ -960,7 +1132,6 @@ function SettingsPanel({
             </p>
           </div>
         </div>
-
       </div>
     </aside>
   );
@@ -971,9 +1142,7 @@ function SettingsPanel({
 // ============================================================
 
 export default function BackgroundRemoverInterfaceMain() {
-  const [selectedTool, setSelectedTool] = useState(
-    "background-changer"
-  );
+  const [selectedTool, setSelectedTool] = useState("background-changer");
 
   const [selectionTool, setSelectionTool] = useState("brush");
   const [brushSize, setBrushSize] = useState(30);
@@ -981,10 +1150,7 @@ export default function BackgroundRemoverInterfaceMain() {
   const [file, setFile] = useState(null);
   const [previewUrl, setPreviewUrl] = useState(null);
 
-  const [selectionMaskCanvas, setSelectionMaskCanvas] =
-    useState(null);
-
-  const [selectionResetKey, setSelectionResetKey] = useState(0);
+  const [selectionMaskCanvas, setSelectionMaskCanvas] = useState(null);
 
   const [selectionCount, setSelectionCount] = useState(0);
 
@@ -993,14 +1159,60 @@ export default function BackgroundRemoverInterfaceMain() {
 
   const [error, setError] = useState("");
 
+  // Selection history
+  const [selectionHistory, setSelectionHistory] = useState([]);
+  const [redoHistory, setRedoHistory] = useState([]);
+
   const selectionRef = useRef(null);
   const fileInputRef = useRef(null);
 
   const activeTool =
-    IMAGE_TOOLS.find((tool) => tool.id === selectedTool) ||
-    IMAGE_TOOLS[0];
+    IMAGE_TOOLS.find((tool) => tool.id === selectedTool) || IMAGE_TOOLS[0];
 
   const ActiveIcon = activeTool.icon;
+
+  // ----------------------------------------------------------
+  // COUNT SELECTION ACTIONS
+  // ----------------------------------------------------------
+
+  const getSelectionCount = (actions) => {
+    let count = 0;
+
+    actions.forEach((action) => {
+      if (action.type === "clear") {
+        count = 0;
+      } else if (
+        ["brush", "rectangle", "lasso"].includes(action.type)
+      ) {
+        count += 1;
+      }
+    });
+
+    return count;
+  };
+
+  // ----------------------------------------------------------
+  // COMMIT SELECTION ACTION
+  // ----------------------------------------------------------
+
+  const commitSelectionAction = (action) => {
+    setSelectionHistory((previous) =>
+      [...previous, action].slice(-MAX_HISTORY)
+    );
+
+    setRedoHistory([]);
+
+    setSelectionCount((count) =>
+      action.type === "clear"
+        ? 0
+        : action.type === "eraser"
+          ? count
+          : count + 1
+    );
+
+    setProcessedImage(null);
+    setError("");
+  };
 
   // ----------------------------------------------------------
   // CLEAN UP ORIGINAL IMAGE URL
@@ -1052,9 +1264,7 @@ export default function BackgroundRemoverInterfaceMain() {
     if (!newFile) return;
 
     if (!validateImage(newFile)) {
-      setError(
-        "Please upload a valid JPG, PNG, WebP or AVIF image."
-      );
+      setError("Please upload a valid JPG, PNG, WebP or AVIF image.");
       return;
     }
 
@@ -1065,7 +1275,9 @@ export default function BackgroundRemoverInterfaceMain() {
 
     setSelectionMaskCanvas(null);
     setSelectionCount(0);
-    setSelectionResetKey((v) => v + 1);
+
+    setSelectionHistory([]);
+    setRedoHistory([]);
 
     setProcessedImage(null);
     setError("");
@@ -1076,37 +1288,9 @@ export default function BackgroundRemoverInterfaceMain() {
   // ----------------------------------------------------------
 
   const clearSelection = () => {
-    if (selectionMaskCanvas) {
-      const maskCtx = selectionMaskCanvas.getContext("2d");
+    if (!selectionHistory.length) return;
 
-      // Processing mask: black = unselected.
-      maskCtx.fillStyle = "#000000";
-
-      maskCtx.fillRect(
-        0,
-        0,
-        selectionMaskCanvas.width,
-        selectionMaskCanvas.height
-      );
-    }
-
-    // Also clear the internal transparent display mask.
-    setSelectionResetKey((v) => v + 1);
-
-    if (selectionRef.current) {
-      const overlayCtx = selectionRef.current.getContext("2d");
-
-      overlayCtx.clearRect(
-        0,
-        0,
-        selectionRef.current.width,
-        selectionRef.current.height
-      );
-    }
-
-    setSelectionCount(0);
-    setProcessedImage(null);
-    setError("");
+    commitSelectionAction({ type: "clear" });
   };
 
   // ----------------------------------------------------------
@@ -1119,6 +1303,7 @@ export default function BackgroundRemoverInterfaceMain() {
     setSelectionTool("brush");
     setBrushSize(30);
     setError("");
+    setProcessedImage(null);
   };
 
   // ----------------------------------------------------------
@@ -1131,7 +1316,9 @@ export default function BackgroundRemoverInterfaceMain() {
 
     setSelectionMaskCanvas(null);
     setSelectionCount(0);
-    setSelectionResetKey((v) => v + 1);
+
+    setSelectionHistory([]);
+    setRedoHistory([]);
 
     setProcessedImage(null);
     setError("");
@@ -1145,18 +1332,16 @@ export default function BackgroundRemoverInterfaceMain() {
     if (!processedImage?.blob) return;
 
     const url = URL.createObjectURL(processedImage.blob);
-
     const link = document.createElement("a");
 
     link.href = url;
-    link.download =
-      processedImage.fileName || "edited-image.png";
+    link.download = processedImage.fileName || "edited-image.png";
 
     document.body.appendChild(link);
     link.click();
     link.remove();
 
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   // ----------------------------------------------------------
@@ -1174,7 +1359,84 @@ export default function BackgroundRemoverInterfaceMain() {
   };
 
   // ----------------------------------------------------------
-  // CHILD COMPONENT RENDERING
+  // UNDO
+  // ----------------------------------------------------------
+
+  const undoSelection = () => {
+    if (!selectionHistory.length) return;
+
+    const lastAction = selectionHistory[selectionHistory.length - 1];
+    const updatedHistory = selectionHistory.slice(0, -1);
+
+    setSelectionHistory(updatedHistory);
+    setRedoHistory((previous) => [...previous, lastAction]);
+
+    setSelectionCount(getSelectionCount(updatedHistory));
+    setProcessedImage(null);
+  };
+
+  // ----------------------------------------------------------
+  // REDO
+  // ----------------------------------------------------------
+
+  const redoSelection = () => {
+    if (!redoHistory.length) return;
+
+    const lastAction = redoHistory[redoHistory.length - 1];
+
+    const updatedHistory = [
+      ...selectionHistory,
+      lastAction,
+    ].slice(-MAX_HISTORY);
+
+    setSelectionHistory(updatedHistory);
+    setRedoHistory((previous) => previous.slice(0, -1));
+
+    setSelectionCount(getSelectionCount(updatedHistory));
+    setProcessedImage(null);
+  };
+
+  // ----------------------------------------------------------
+  // KEYBOARD SHORTCUTS
+  // ----------------------------------------------------------
+
+  useEffect(() => {
+    const handleKeyDown = (event) => {
+      const target = event.target;
+
+      if (
+        target instanceof HTMLElement &&
+        (
+          ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName) ||
+          target.isContentEditable
+        )
+      ) {
+        return;
+      }
+
+      const modifier = event.ctrlKey || event.metaKey;
+
+      if (!modifier) return;
+
+      if (event.key.toLowerCase() === "z" && event.shiftKey) {
+        event.preventDefault();
+        redoSelection();
+      } else if (event.key.toLowerCase() === "z") {
+        event.preventDefault();
+        undoSelection();
+      } else if (event.key.toLowerCase() === "y") {
+        event.preventDefault();
+        redoSelection();
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [selectionHistory, redoHistory]);
+
+  // ----------------------------------------------------------
+  // CHILD TOOL SETTINGS
   // ----------------------------------------------------------
 
   const renderToolSettings = () => {
@@ -1198,18 +1460,20 @@ export default function BackgroundRemoverInterfaceMain() {
         );
 
       case "object-remover":
-        return (
-          <ToolPlaceholder
-            title="Object Remover"
-            description="Object removal controls will be added here."
-          />
-        );
+  return (
+    <ObjectRemover
+      imageSrc={previewUrl}
+      selectionMaskCanvas={selectionMaskCanvas}
+      onResult={handleBackgroundResult}
+      onError={setError}
+    />
+  );
 
       case "signature-remover":
         return (
           <ToolPlaceholder
             title="Signature Remover"
-            description="Signature removal controls will be added here."
+            description="Select signatures and handwritten marks."
           />
         );
 
@@ -1217,7 +1481,7 @@ export default function BackgroundRemoverInterfaceMain() {
         return (
           <ToolPlaceholder
             title="Text Remover"
-            description="Text removal controls will be added here."
+            description="Select unwanted text from your images."
           />
         );
 
@@ -1248,9 +1512,7 @@ export default function BackgroundRemoverInterfaceMain() {
 
   return (
     <main className="min-h-screen w-full bg-[#080d19] text-white">
-
       <div className="mx-auto max-w-[1250px] px-4 py-5 sm:px-6 sm:py-7">
-
         <StudioHeader />
 
         <ToolSelector
@@ -1261,7 +1523,6 @@ export default function BackgroundRemoverInterfaceMain() {
         {/* EDITOR HEADING */}
 
         <div className="mb-4 mt-6 flex flex-wrap items-center justify-between gap-3">
-
           <div className="flex items-center gap-3">
             <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-blue-500/20 bg-blue-500/10">
               <ActiveIcon className="h-5 w-5 text-blue-400" />
@@ -1279,7 +1540,6 @@ export default function BackgroundRemoverInterfaceMain() {
           </div>
 
           <div className="flex items-center gap-2">
-
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
@@ -1298,7 +1558,6 @@ export default function BackgroundRemoverInterfaceMain() {
             >
               <Trash2 className="h-4 w-4" />
             </button>
-
           </div>
         </div>
 
@@ -1318,11 +1577,8 @@ export default function BackgroundRemoverInterfaceMain() {
         {/* EDITOR WORKSPACE */}
 
         <section className="overflow-hidden rounded-2xl border border-slate-800 bg-[#0c1422]">
-
           {!file || !previewUrl ? (
-
             <div className="flex min-h-[480px] flex-col items-center justify-center p-6 text-center">
-
               <div className="mb-5 flex h-20 w-20 items-center justify-center rounded-2xl border border-slate-700 bg-[#101827]">
                 <ImagePlus className="h-9 w-9 text-slate-500" />
               </div>
@@ -1348,15 +1604,10 @@ export default function BackgroundRemoverInterfaceMain() {
               <p className="mt-4 text-[10px] text-slate-600">
                 JPG, JPEG, PNG, WebP and AVIF supported
               </p>
-
             </div>
-
           ) : (
-
             <>
-
               <div className="grid min-h-[520px] grid-cols-1 lg:grid-cols-[76px_minmax(0,1fr)_270px]">
-
                 <LeftToolbar
                   activeTool={selectionTool}
                   onChange={setSelectionTool}
@@ -1370,12 +1621,9 @@ export default function BackgroundRemoverInterfaceMain() {
                   selectionTool={selectionTool}
                   brushSize={brushSize}
                   selectionRef={selectionRef}
-                  selectionResetKey={selectionResetKey}
+                  selectionHistory={selectionHistory}
                   onMaskReady={setSelectionMaskCanvas}
-                  onSelectionChange={() => {
-                    setSelectionCount((value) => value + 1);
-                    setProcessedImage(null);
-                  }}
+                  onCommitAction={commitSelectionAction}
                 />
 
                 <SettingsPanel
@@ -1388,20 +1636,18 @@ export default function BackgroundRemoverInterfaceMain() {
                 >
                   {renderToolSettings()}
                 </SettingsPanel>
-
               </div>
 
               {/* SHARED ACTION BAR */}
 
               <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-800 bg-[#0a1220] px-4 py-3">
-
                 <div className="flex flex-wrap items-center gap-1">
-
                   <button
                     type="button"
-                    disabled
-                    title="Undo history will be enabled with the shared history engine."
-                    className="flex cursor-not-allowed items-center gap-1.5 rounded-lg px-3 py-2 text-xs text-slate-600"
+                    onClick={undoSelection}
+                    disabled={!selectionHistory.length}
+                    title="Undo (Ctrl + Z)"
+                    className="flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs text-slate-400 hover:bg-slate-800 hover:text-white disabled:cursor-not-allowed disabled:opacity-30"
                   >
                     <Undo2 className="h-4 w-4" />
                     Undo
@@ -1409,9 +1655,10 @@ export default function BackgroundRemoverInterfaceMain() {
 
                   <button
                     type="button"
-                    disabled
-                    title="Redo history will be enabled with the shared history engine."
-                    className="flex cursor-not-allowed items-center gap-1.5 rounded-lg px-3 py-2 text-xs text-slate-600"
+                    onClick={redoSelection}
+                    disabled={!redoHistory.length}
+                    title="Redo (Ctrl + Y)"
+                    className="flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs text-slate-400 hover:bg-slate-800 hover:text-white disabled:cursor-not-allowed disabled:opacity-30"
                   >
                     <Redo2 className="h-4 w-4" />
                     Redo
@@ -1420,7 +1667,8 @@ export default function BackgroundRemoverInterfaceMain() {
                   <button
                     type="button"
                     onClick={clearSelection}
-                    className="flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs text-slate-400 hover:bg-slate-800 hover:text-white"
+                    disabled={!selectionHistory.length}
+                    className="flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs text-slate-400 hover:bg-slate-800 hover:text-white disabled:cursor-not-allowed disabled:opacity-30"
                   >
                     <Eraser className="h-4 w-4" />
                     Clear Selection
@@ -1434,11 +1682,9 @@ export default function BackgroundRemoverInterfaceMain() {
                     <RotateCcw className="h-4 w-4" />
                     Reset
                   </button>
-
                 </div>
 
                 <div className="flex items-center gap-2">
-
                   {processedImage?.blob ? (
                     <button
                       type="button"
@@ -1455,10 +1701,8 @@ export default function BackgroundRemoverInterfaceMain() {
                         : "Tool processing will be connected separately"}
                     </div>
                   )}
-
                 </div>
               </div>
-
             </>
           )}
         </section>
@@ -1467,7 +1711,6 @@ export default function BackgroundRemoverInterfaceMain() {
 
         {error && (
           <div className="mt-4 flex items-start gap-2 rounded-xl border border-amber-500/20 bg-amber-500/10 px-4 py-3 text-xs leading-relaxed text-amber-300">
-
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
 
             <span>{error}</span>
@@ -1480,14 +1723,12 @@ export default function BackgroundRemoverInterfaceMain() {
             >
               ×
             </button>
-
           </div>
         )}
 
         {/* FOOTER */}
 
         <footer className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-slate-800 pt-5">
-
           <div className="flex items-center gap-2">
             <WandSparkles className="h-4 w-4 text-blue-400" />
 
@@ -1499,9 +1740,7 @@ export default function BackgroundRemoverInterfaceMain() {
           <p className="text-xs text-slate-600">
             Smart Tools. Simplified.
           </p>
-
         </footer>
-
       </div>
     </main>
   );
@@ -1514,7 +1753,6 @@ export default function BackgroundRemoverInterfaceMain() {
 function ToolPlaceholder({ title, description }) {
   return (
     <div className="rounded-xl border border-dashed border-slate-700 bg-slate-900/50 p-4">
-
       <p className="text-xs font-semibold text-white">
         {title}
       </p>
@@ -1526,7 +1764,6 @@ function ToolPlaceholder({ title, description }) {
       <p className="mt-3 text-[10px] text-slate-600">
         This tool will use the shared image workspace and selection mask.
       </p>
-
     </div>
   );
 }
