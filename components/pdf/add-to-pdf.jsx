@@ -383,10 +383,9 @@ export default function AddToPdf({
         type: "application/pdf",
       });
 
-      const filename = `${pdfFile.name.replace(
-        /\.pdf$/i,
-        ""
-      )}-updated.pdf`;
+      const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
+
+const filename = `${pdfFile.name.replace(/\.pdf$/i, "")}-updated-${timestamp}.pdf`;
 
       onComplete?.({
         blob,
