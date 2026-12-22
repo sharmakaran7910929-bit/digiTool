@@ -1454,13 +1454,14 @@ export default function BackgroundRemoverInterfaceMain() {
 
       case "logo-remover":
   return (
-    <ReferenceMarkRemover
-      key="logo"
-      imageSrc={previewUrl}
-      mode="logo"
-      onResult={handleBackgroundResult}
-      onError={setError}
-    />
+   <ReferenceMarkRemover
+  imageSrc={previewUrl}
+  selectionMaskCanvas={selectionMaskCanvas}
+  selectionCount={selectionCount}
+  mode="logo"
+  onResult={handleBackgroundResult}
+  onError={setError}
+/>
   );
 
       case "object-remover":
@@ -1478,23 +1479,25 @@ export default function BackgroundRemoverInterfaceMain() {
       case "signature-remover":
   return (
     <ReferenceMarkRemover
-      key="signature"
-      imageSrc={previewUrl}
-      mode="signature"
-      onResult={handleBackgroundResult}
-      onError={setError}
-    />
+  imageSrc={previewUrl}
+  selectionMaskCanvas={selectionMaskCanvas}
+  selectionCount={selectionCount}
+  mode="signature"
+  onResult={handleBackgroundResult}
+  onError={setError}
+/>
   );
 
       case "text-remover":
   return (
-    <ReferenceMarkRemover
-      key="text"
-      imageSrc={previewUrl}
-      mode="text"
-      onResult={handleBackgroundResult}
-      onError={setError}
-    />
+  <ReferenceMarkRemover
+  imageSrc={previewUrl}
+  selectionMaskCanvas={selectionMaskCanvas}
+  selectionCount={selectionCount}
+  mode="text"
+  onResult={handleBackgroundResult}
+  onError={setError}
+/>
   );
 
       case "transparent-background":
