@@ -32,6 +32,7 @@ import {
 
 import BackgroundChanger from "./BackgroundChanger";
 import ObjectRemover from "./ObjectRemover";
+import ReferenceMarkRemover from "./ReferenceMarkRemover";
 // ============================================================
 // CONFIGURATION
 // ============================================================
@@ -1452,12 +1453,15 @@ export default function BackgroundRemoverInterfaceMain() {
         );
 
       case "logo-remover":
-        return (
-          <ToolPlaceholder
-            title="Logo Remover"
-            description="Logo removal controls will be added here."
-          />
-        );
+  return (
+    <ReferenceMarkRemover
+      key="logo"
+      imageSrc={previewUrl}
+      mode="logo"
+      onResult={handleBackgroundResult}
+      onError={setError}
+    />
+  );
 
       case "object-remover":
   return (
@@ -1472,20 +1476,26 @@ export default function BackgroundRemoverInterfaceMain() {
   );
 
       case "signature-remover":
-        return (
-          <ToolPlaceholder
-            title="Signature Remover"
-            description="Select signatures and handwritten marks."
-          />
-        );
+  return (
+    <ReferenceMarkRemover
+      key="signature"
+      imageSrc={previewUrl}
+      mode="signature"
+      onResult={handleBackgroundResult}
+      onError={setError}
+    />
+  );
 
       case "text-remover":
-        return (
-          <ToolPlaceholder
-            title="Text Remover"
-            description="Select unwanted text from your images."
-          />
-        );
+  return (
+    <ReferenceMarkRemover
+      key="text"
+      imageSrc={previewUrl}
+      mode="text"
+      onResult={handleBackgroundResult}
+      onError={setError}
+    />
+  );
 
       case "transparent-background":
         return (
@@ -1699,8 +1709,10 @@ export default function BackgroundRemoverInterfaceMain() {
                   ) : (
                     <div className="rounded-lg border border-slate-800 px-4 py-2 text-[11px] text-slate-500">
                       {selectedTool === "background-changer"
-                        ? "Use Apply Background in Tool Settings"
-                        : "Tool processing will be connected separately"}
+  ? "Use Apply Background in Tool Settings"
+  : ["logo-remover", "text-remover", "signature-remover"].includes(selectedTool)
+    ? "Upload a reference image and find the matching mark"
+    : "Tool processing will be connected separately"}
                     </div>
                   )}
                 </div>
