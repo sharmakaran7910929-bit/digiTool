@@ -1466,6 +1466,8 @@ export default function BackgroundRemoverInterfaceMain() {
       selectionMaskCanvas={selectionMaskCanvas}
       onResult={handleBackgroundResult}
       onError={setError}
+      selectionHistory={selectionHistory}
+  selectionCount={selectionCount}
     />
   );
 
