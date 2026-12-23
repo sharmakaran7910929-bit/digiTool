@@ -165,6 +165,219 @@ function sampleDocumentColor(sourcePixels, maskPixels, width, height) {
   );
 }
 
+
+// Adaptive document background reconstruction.
+// Estimates a different background colour for each selected pixel.
+function applyAdaptiveDocumentFill(image, selection) {
+  const width = image.naturalWidth;
+  const height = image.naturalHeight;
+
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+
+  const ctx = canvas.getContext("2d", {
+    willReadFrequently: true,
+  });
+
+  ctx.drawImage(image, 0, 0);
+
+  const output = ctx.getImageData(0, 0, width, height);
+  const outputPixels = output.data;
+  const maskPixels = selection.pixels;
+
+  const CELL = 24;
+  const MAX_NEIGHBOURS = 8;
+
+  const columns = Math.ceil(width / CELL);
+  const buckets = new Map();
+  const visited = new Set();
+  const samples = [];
+
+  const isSelected = (x, y) => {
+    if (x < 0 || y < 0 || x >= width || y >= height) {
+      return false;
+    }
+
+    const i = (y * width + x) * 4;
+
+    return (
+      (maskPixels[i] +
+        maskPixels[i + 1] +
+        maskPixels[i + 2]) / 3 >= 128
+    );
+  };
+
+  // Collect unselected pixels around the selection boundary.
+  const { minX, minY, maxX, maxY } = selection.bounds;
+
+  const directions = [
+    [-1, 0], [1, 0],
+    [0, -1], [0, 1],
+    [-1, -1], [1, -1],
+    [-1, 1], [1, 1],
+  ];
+
+  for (let y = Math.max(1, minY); y <= Math.min(height - 2, maxY); y++) {
+    for (let x = Math.max(1, minX); x <= Math.min(width - 2, maxX); x++) {
+      if (!isSelected(x, y)) continue;
+
+      for (const [dx, dy] of directions) {
+        const nx = x + dx;
+        const ny = y + dy;
+
+        if (isSelected(nx, ny)) continue;
+
+        const index = (ny * width + nx) * 4;
+
+        if (outputPixels[index + 3] < 180) continue;
+        if (visited.has(index)) continue;
+
+        visited.add(index);
+
+        const sample = {
+          x: nx,
+          y: ny,
+          r: outputPixels[index],
+          g: outputPixels[index + 1],
+          b: outputPixels[index + 2],
+        };
+
+        samples.push(sample);
+
+        const bx = Math.floor(nx / CELL);
+        const by = Math.floor(ny / CELL);
+        const key = by * columns + bx;
+
+        if (!buckets.has(key)) {
+          buckets.set(key, []);
+        }
+
+        buckets.get(key).push(sample);
+      }
+    }
+  }
+
+  // Calculate a fallback colour for pixels without nearby samples.
+  function median(values) {
+    values.sort((a, b) => a - b);
+
+    const middle = Math.floor(values.length / 2);
+
+    return values.length % 2
+      ? values[middle]
+      : (values[middle - 1] + values[middle]) / 2;
+  }
+
+  const fallback = samples.length
+    ? {
+        r: median(samples.map(p => p.r)),
+        g: median(samples.map(p => p.g)),
+        b: median(samples.map(p => p.b)),
+      }
+    : { r: 255, g: 255, b: 255 };
+
+  // Find the closest background samples to a pixel.
+  function findNearest(x, y) {
+    const nearest = [];
+
+    const bx = Math.floor(x / CELL);
+    const by = Math.floor(y / CELL);
+
+    // First search nearby pixels.
+    for (let radius = 2; radius <= 4; radius += 2) {
+      nearest.length = 0;
+
+      for (let cy = by - radius; cy <= by + radius; cy++) {
+        for (let cx = bx - radius; cx <= bx + radius; cx++) {
+          if (cx < 0 || cy < 0 || cx >= columns) continue;
+
+          const bucket = buckets.get(cy * columns + cx);
+          if (!bucket) continue;
+
+          for (const sample of bucket) {
+            const dx = sample.x - x;
+            const dy = sample.y - y;
+            const distance = dx * dx + dy * dy;
+
+            const maxDistance = radius * CELL;
+
+            if (distance > maxDistance * maxDistance) continue;
+
+            if (nearest.length < MAX_NEIGHBOURS) {
+              nearest.push({ sample, distance });
+              nearest.sort((a, b) => a.distance - b.distance);
+            } else if (distance < nearest[nearest.length - 1].distance) {
+              nearest[nearest.length - 1] = { sample, distance };
+              nearest.sort((a, b) => a.distance - b.distance);
+            }
+          }
+        }
+      }
+
+      if (nearest.length >= 4) break;
+    }
+
+    if (!nearest.length) return fallback;
+
+    // Distance-weighted RGB estimation.
+    let totalWeight = 0;
+    let r = 0;
+    let g = 0;
+    let b = 0;
+
+    for (const item of nearest) {
+      const weight = 1 / (item.distance + 25);
+
+      r += item.sample.r * weight;
+      g += item.sample.g * weight;
+      b += item.sample.b * weight;
+
+      totalWeight += weight;
+    }
+
+    return {
+      r: r / totalWeight,
+      g: g / totalWeight,
+      b: b / totalWeight,
+    };
+  }
+
+  // Reconstruct only selected pixels.
+  for (let y = minY; y <= maxY; y++) {
+    for (let x = minX; x <= maxX; x++) {
+      const i = (y * width + x) * 4;
+
+      const maskValue =
+        (maskPixels[i] +
+          maskPixels[i + 1] +
+          maskPixels[i + 2]) / 3;
+
+      if (maskValue < 1) continue;
+
+      const background = findNearest(x, y);
+      const amount = maskValue / 255;
+
+      outputPixels[i] =
+        outputPixels[i] * (1 - amount) +
+        background.r * amount;
+
+      outputPixels[i + 1] =
+        outputPixels[i + 1] * (1 - amount) +
+        background.g * amount;
+
+      outputPixels[i + 2] =
+        outputPixels[i + 2] * (1 - amount) +
+        background.b * amount;
+    }
+  }
+
+  ctx.putImageData(output, 0, 0);
+
+  return canvas;
+}
+
+
 // Apply a colour only to the selected pixels.
 function applySelectionFill(image, selection, color) {
   const width = image.naturalWidth;
@@ -357,11 +570,10 @@ export default function ReferenceMarkRemover({
             )
           : solidColor;
 
-      const canvas = applySelectionFill(
-        image,
-        selection,
-        fillColor
-      );
+     const canvas =
+  fillMode === "document"
+    ? applyAdaptiveDocumentFill(image, selection)
+    : applySelectionFill(image, selection, solidColor);
 
       const blob = await new Promise((resolve, reject) => {
         canvas.toBlob(
