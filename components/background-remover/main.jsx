@@ -33,6 +33,7 @@ import {
 import BackgroundChanger from "./BackgroundChanger";
 import ObjectRemover from "./ObjectRemover";
 import ReferenceMarkRemover from "./ReferenceMarkRemover";
+import WhiteBackgroundMaker from "./WhiteBackgroundMaker";
 // ============================================================
 // CONFIGURATION
 // ============================================================
@@ -1509,12 +1510,14 @@ export default function BackgroundRemoverInterfaceMain() {
         );
 
       case "white-background":
-        return (
-          <ToolPlaceholder
-            title="White Background"
-            description="White background controls will be added here."
-          />
-        );
+  return (
+    <WhiteBackgroundMaker
+      imageSrc={previewUrl}
+      selectionMaskCanvas={selectionMaskCanvas}
+      onResult={handleBackgroundResult}
+      onError={setError}
+    />
+  );
 
       default:
         return null;
