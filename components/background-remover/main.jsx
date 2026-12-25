@@ -34,6 +34,7 @@ import BackgroundChanger from "./BackgroundChanger";
 import ObjectRemover from "./ObjectRemover";
 import ReferenceMarkRemover from "./ReferenceMarkRemover";
 import WhiteBackgroundMaker from "./WhiteBackgroundMaker";
+import TransparentBackgroundMaker from "./TransparentBackgroundMaker";
 // ============================================================
 // CONFIGURATION
 // ============================================================
@@ -1501,13 +1502,16 @@ export default function BackgroundRemoverInterfaceMain() {
 />
   );
 
-      case "transparent-background":
-        return (
-          <ToolPlaceholder
-            title="Transparent Background"
-            description="Transparent background controls will be added here."
-          />
-        );
+     case "transparent-background":
+  return (
+    <TransparentBackgroundMaker
+      imageSrc={previewUrl}
+      selectionMaskCanvas={selectionMaskCanvas}
+      selectionCount={selectionCount}
+      onResult={handleBackgroundResult}
+      onError={setError}
+    />
+  );
 
       case "white-background":
   return (
@@ -1718,7 +1722,9 @@ export default function BackgroundRemoverInterfaceMain() {
   ? "Use Apply Background in Tool Settings"
   : ["logo-remover", "text-remover", "signature-remover"].includes(selectedTool)
     ? "Upload a reference image and find the matching mark"
-    : "Tool processing will be connected separately"}
+    : selectedTool === "transparent-background"
+      ? "Select an area and apply transparency"
+      : "Tool processing will be connected separately"}
                     </div>
                   )}
                 </div>
