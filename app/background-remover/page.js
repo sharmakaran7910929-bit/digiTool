@@ -13,6 +13,7 @@ import {
   Layers,
   WandSparkles,
 } from "lucide-react";
+import BackgroundRemoverInterfaceMain from "../../components/background-remover/main";
 
 export const metadata = {
   title: "Background & Image Editing Tools | DigiTool",
@@ -100,119 +101,7 @@ export default function BackgroundRemoverPage() {
   return (
     <main className="min-h-screen bg-[#080d18] text-slate-100">
 
-      {/* HERO SECTION */}
-
-      <section className="relative overflow-hidden border-b border-slate-800 bg-gradient-to-br from-[#101b30] via-[#0b1425] to-[#11102b]">
-        <div className="pointer-events-none absolute -left-32 top-0 h-96 w-96 rounded-full bg-blue-600/10 blur-3xl" />
-        <div className="pointer-events-none absolute -right-20 bottom-0 h-96 w-96 rounded-full bg-indigo-600/10 blur-3xl" />
-
-        <div className="relative mx-auto max-w-7xl px-5 py-16 sm:px-8 sm:py-20">
-
-          <div className="grid items-center gap-12 md:grid-cols-[1.3fr_0.7fr]">
-
-            <div>
-              <div className="mb-5 inline-flex items-center gap-2 rounded-full border border-blue-500/20 bg-blue-500/10 px-3 py-1.5 text-xs font-medium text-blue-300">
-                <Sparkles className="h-3.5 w-3.5" />
-                DigiTool Image Editing Suite
-              </div>
-
-              <h1 className="max-w-3xl text-4xl font-bold leading-tight tracking-tight text-white sm:text-5xl lg:text-6xl">
-                Background &{" "}
-                <span className="bg-gradient-to-r from-blue-400 to-indigo-400 bg-clip-text text-transparent">
-                  Image Editing
-                </span>{" "}
-                Tools
-              </h1>
-
-              <p className="mt-6 max-w-2xl text-base leading-8 text-slate-400 sm:text-lg">
-                Edit images, change backgrounds, remove unwanted
-                objects, and create transparent images with a
-                collection of practical online editing tools.
-              </p>
-
-              <div className="mt-8 flex flex-wrap gap-3">
-                <a
-                  href="#image-tools"
-                  className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-5 py-3 text-sm font-semibold text-white shadow-lg shadow-blue-600/20 transition hover:bg-blue-500"
-                >
-                  Explore Image Tools
-                  <ArrowRight className="h-4 w-4" />
-                </a>
-
-                <div className="inline-flex items-center gap-2 rounded-xl border border-slate-700 bg-slate-900/60 px-4 py-3 text-sm text-slate-300">
-                  <ShieldCheck className="h-4 w-4 text-emerald-400" />
-                  Browser-based editing
-                </div>
-              </div>
-            </div>
-
-            {/* HERO VISUAL */}
-
-            <div className="relative mx-auto w-full max-w-sm">
-              <div className="absolute -inset-5 rounded-full bg-blue-600/10 blur-3xl" />
-
-              <div className="relative rounded-3xl border border-slate-700/80 bg-[#101827]/95 p-6 shadow-2xl shadow-black/30">
-
-                <div className="mb-5 flex items-center justify-between">
-                  <div>
-                    <p className="text-xs font-medium tracking-wider text-slate-500">
-                      IMAGE EDITING STUDIO
-                    </p>
-                    <p className="mt-1 text-sm font-semibold text-white">
-                      Creative workspace
-                    </p>
-                  </div>
-
-                  <div className="rounded-xl border border-blue-500/20 bg-blue-500/10 p-3 text-blue-400">
-                    <WandSparkles className="h-6 w-6" />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 gap-3">
-                  {tools.slice(0, 4).map((tool) => {
-                    const Icon = tool.icon;
-
-                    return (
-                      <div
-                        key={tool.href}
-                        className="flex min-h-28 flex-col justify-between rounded-2xl border border-slate-700/70 bg-[#0b1220] p-4 transition hover:border-slate-600"
-                      >
-                        <div
-                          className={`flex h-10 w-10 items-center justify-center rounded-xl border ${colorStyles[tool.color]}`}
-                        >
-                          <Icon className="h-5 w-5" />
-                        </div>
-
-                        <p className="mt-3 text-xs font-semibold text-slate-300">
-                          {tool.title}
-                        </p>
-                      </div>
-                    );
-                  })}
-                </div>
-
-                <div className="mt-4 flex items-center gap-3 rounded-xl border border-blue-500/10 bg-blue-500/5 p-3">
-                  <div className="rounded-lg border border-blue-500/20 bg-blue-500/10 p-2 text-blue-400">
-                    <Image className="h-5 w-5" />
-                  </div>
-                  <div>
-                    <p className="text-xs font-semibold text-slate-200">
-                      One editing destination
-                    </p>
-                    <p className="mt-0.5 text-[10px] text-slate-500">
-                      Multiple practical image tools
-                    </p>
-                  </div>
-                </div>
-
-              </div>
-            </div>
-
-          </div>
-        </div>
-      </section>
-
-      {/* TOOLS SECTION */}
+     <BackgroundRemoverInterfaceMain />;
 
       <section
         id="image-tools"

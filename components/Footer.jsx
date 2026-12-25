@@ -1,20 +1,29 @@
 
 import Link from "next/link";
+import Image from "next/image";
 import {
-  Sparkles,
   Image as ImageIcon,
   Home,
-  ShieldCheck,
-  Mail,
+  FileText,
+  WandSparkles,
   ArrowUpRight,
 } from "lucide-react";
-import Image from "next/image";
 
 const toolLinks = [
   {
-    name: "Image Compressor",
+    name: "Image Tools",
     href: "/image-compressor",
     icon: ImageIcon,
+  },
+  {
+    name: "PDF Tools",
+    href: "/pdf-converter",
+    icon: FileText,
+  },
+  {
+    name: "Background Studio",
+    href: "/background-remover",
+    icon: WandSparkles,
   },
 ];
 
@@ -24,7 +33,6 @@ const usefulLinks = [
     href: "/",
     icon: Home,
   },
- 
 ];
 
 export default function Footer() {
@@ -42,17 +50,20 @@ export default function Footer() {
 
           {/* Brand */}
           <div className="lg:col-span-2">
-            <Link href="/" className="inline-flex items-center gap-2.5">
+            <Link
+              href="/"
+              className="group inline-flex items-center gap-2.5"
+            >
               <div className="flex h-10 w-10 items-center justify-center transition-transform group-hover:scale-105">
-  <Image
-    src="/main.png"
-    alt="DigiTool Logo"
-    width={40}
-    height={40}
-    priority
-    className="h-10 w-10 object-contain"
-  />
-</div>
+                <Image
+                  src="/main.png"
+                  alt="DigiTool Logo"
+                  width={40}
+                  height={40}
+                  priority
+                  className="h-10 w-10 object-contain"
+                />
+              </div>
 
               <span className="text-2xl font-bold tracking-tight text-white">
                 Digi<span className="text-blue-400">Tool</span>
@@ -70,7 +81,7 @@ export default function Footer() {
             </div>
           </div>
 
-          {/* Tools */}
+          {/* Main Tool Categories */}
           <div>
             <h3 className="mb-5 text-sm font-bold uppercase tracking-wider text-white">
               Our Tools
@@ -88,6 +99,7 @@ export default function Footer() {
                     >
                       <Icon size={16} />
                       {link.name}
+
                       <ArrowUpRight
                         size={13}
                         className="opacity-0 transition group-hover:opacity-100"
@@ -117,6 +129,7 @@ export default function Footer() {
                     >
                       <Icon size={16} />
                       {link.name}
+
                       <ArrowUpRight
                         size={13}
                         className="opacity-0 transition group-hover:opacity-100"
