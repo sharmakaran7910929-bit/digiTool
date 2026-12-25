@@ -1,7 +1,7 @@
 
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ImageIcon,
   WandSparkles,
@@ -12,6 +12,7 @@ import {
   RotateCcw,
   Check,
   AlertTriangle,
+  Move,
 } from "lucide-react";
 
 const MAX_OUTPUT_PIXELS = 18_000_000;
@@ -20,8 +21,11 @@ const DETECTION_MAX_SIDE = 320;
 function loadImage(src) {
   return new Promise((resolve, reject) => {
     const image = new Image();
+
     image.onload = () => resolve(image);
-    image.onerror = () => reject(new Error("Unable to load the original image."));
+    image.onerror = () =>
+      reject(new Error("Unable to load the original image."));
+
     image.src = src;
   });
 }
@@ -34,6 +38,18 @@ function luminance(r, g, b) {
   return 0.299 * r + 0.587 * g + 0.114 * b;
 }
 
+function getFullImageCorners(image) {
+  const width = image.naturalWidth - 1;
+  const height = image.naturalHeight - 1;
+
+  return {
+    tl: { x: 0, y: 0 },
+    tr: { x: width, y: 0 },
+    br: { x: width, y: height },
+    bl: { x: 0, y: height },
+  };
+}
+
 function detectDocumentCorners(image) {
   const scale = Math.min(
     1,
@@ -41,8 +57,15 @@ function detectDocumentCorners(image) {
       Math.max(image.naturalWidth, image.naturalHeight)
   );
 
-  const width = Math.max(1, Math.round(image.naturalWidth * scale));
-  const height = Math.max(1, Math.round(image.naturalHeight * scale));
+  const width = Math.max(
+    1,
+    Math.round(image.naturalWidth * scale)
+  );
+
+  const height = Math.max(
+    1,
+    Math.round(image.naturalHeight * scale)
+  );
 
   const canvas = document.createElement("canvas");
   canvas.width = width;
@@ -52,11 +75,19 @@ function detectDocumentCorners(image) {
     willReadFrequently: true,
   });
 
-  if (!ctx) throw new Error("Unable to prepare document detection.");
+  if (!ctx) {
+    throw new Error("Unable to prepare document detection.");
+  }
 
   ctx.drawImage(image, 0, 0, width, height);
 
-  const pixels = ctx.getImageData(0, 0, width, height).data;
+  const pixels = ctx.getImageData(
+    0,
+    0,
+    width,
+    height
+  ).data;
+
   const mask = new Uint8Array(width * height);
 
   // Detect bright, relatively low-saturation paper pixels.
@@ -72,10 +103,12 @@ function detectDocumentCorners(image) {
     const sat = max - min;
     const y = luminance(r, g, b);
 
-    if (y > 105 && sat < 92) mask[i] = 1;
+    if (y > 105 && sat < 92) {
+      mask[i] = 1;
+    }
   }
 
-  // Dilate the mask to connect small gaps in the paper.
+  // Dilate the mask to connect small gaps.
   const dilated = new Uint8Array(mask.length);
 
   for (let y = 1; y < height - 1; y++) {
@@ -150,7 +183,9 @@ function detectDocumentCorners(image) {
             ny < 0 ||
             nx >= width ||
             ny >= height
-          ) continue;
+          ) {
+            continue;
+          }
 
           const ni = ny * width + nx;
 
@@ -171,7 +206,7 @@ function detectDocumentCorners(image) {
 
   if (best.length < imageArea * 0.12) {
     throw new Error(
-      "Couldn't confidently detect the paper. Turn Auto-crop off or use a clearer photograph."
+      "Paper edges could not be detected confidently."
     );
   }
 
@@ -202,7 +237,10 @@ function detectDocumentCorners(image) {
       const x = index % width;
       const y = Math.floor(index / width);
 
-      const value = kind.includes("Sum") ? x + y : x - y;
+      const value = kind.includes("Sum")
+        ? x + y
+        : x - y;
+
       const isMin = kind.startsWith("min");
 
       if (
@@ -230,9 +268,7 @@ function detectDocumentCorners(image) {
   const boxArea = (maxX - minX) * (maxY - minY);
 
   if (boxArea < imageArea * 0.15) {
-    throw new Error(
-      "Detected paper area is too small. Turn Auto-crop off or try another photograph."
-    );
+    throw new Error("Detected paper area is too small.");
   }
 
   return corners;
@@ -260,7 +296,7 @@ function solveLinearSystem(matrix, values) {
 
     if (Math.abs(a[pivot][col]) < 1e-10) {
       throw new Error(
-        "Unable to correct document perspective."
+        "Unable to correct document perspective. Please adjust the crop corners."
       );
     }
 
@@ -306,7 +342,9 @@ function perspectiveCrop(image, corners) {
 
   const factor = Math.min(
     1,
-    Math.sqrt(MAX_OUTPUT_PIXELS / (outWidth * outHeight))
+    Math.sqrt(
+      MAX_OUTPUT_PIXELS / (outWidth * outHeight)
+    )
   );
 
   outWidth = Math.max(1, Math.round(outWidth * factor));
@@ -344,6 +382,10 @@ function perspectiveCrop(image, corners) {
     willReadFrequently: true,
   });
 
+  if (!sourceCtx) {
+    throw new Error("Unable to prepare the crop workspace.");
+  }
+
   sourceCtx.drawImage(image, 0, 0);
 
   const source = sourceCtx.getImageData(
@@ -361,7 +403,14 @@ function perspectiveCrop(image, corners) {
     willReadFrequently: true,
   });
 
-  const result = outCtx.createImageData(outWidth, outHeight);
+  if (!outCtx) {
+    throw new Error("Unable to create the cropped image.");
+  }
+
+  const result = outCtx.createImageData(
+    outWidth,
+    outHeight
+  );
 
   const src = source.data;
   const dst = result.data;
@@ -371,13 +420,16 @@ function perspectiveCrop(image, corners) {
 
   for (let y = 0; y < outHeight; y++) {
     for (let x = 0; x < outWidth; x++) {
-      const denominator = h[6] * x + h[7] * y + 1;
+      const denominator =
+        h[6] * x + h[7] * y + 1;
 
       const sx =
-        (h[0] * x + h[1] * y + h[2]) / denominator;
+        (h[0] * x + h[1] * y + h[2]) /
+        denominator;
 
       const sy =
-        (h[3] * x + h[4] * y + h[5]) / denominator;
+        (h[3] * x + h[4] * y + h[5]) /
+        denominator;
 
       const di = (y * outWidth + x) * 4;
 
@@ -447,6 +499,10 @@ function createBackgroundMap(image, width, height) {
 
   const smallCtx = small.getContext("2d");
 
+  if (!smallCtx) {
+    throw new Error("Unable to prepare the background map.");
+  }
+
   smallCtx.drawImage(
     image,
     0,
@@ -494,6 +550,10 @@ function createBackgroundMap(image, width, height) {
     willReadFrequently: true,
   });
 
+  if (!mapCtx) {
+    throw new Error("Unable to create the background map.");
+  }
+
   mapCtx.imageSmoothingEnabled = true;
   mapCtx.imageSmoothingQuality = "high";
 
@@ -526,8 +586,15 @@ function removeShadows(
     Math.sqrt(MAX_OUTPUT_PIXELS / (width * height))
   );
 
-  const outWidth = Math.max(1, Math.round(width * scale));
-  const outHeight = Math.max(1, Math.round(height * scale));
+  const outWidth = Math.max(
+    1,
+    Math.round(width * scale)
+  );
+
+  const outHeight = Math.max(
+    1,
+    Math.round(height * scale)
+  );
 
   const canvas = document.createElement("canvas");
 
@@ -558,7 +625,10 @@ function removeShadows(
   const strengthFactor = strength / 100;
 
   for (let y = 0; y < outHeight; y += stripHeight) {
-    const rows = Math.min(stripHeight, outHeight - y);
+    const rows = Math.min(
+      stripHeight,
+      outHeight - y
+    );
 
     const originalData = ctx.getImageData(
       0,
@@ -628,10 +698,13 @@ function removeShadows(
 function canvasToBlob(canvas) {
   return new Promise((resolve, reject) => {
     canvas.toBlob((blob) => {
-      if (blob) resolve(blob);
-      else reject(
-        new Error("Unable to export the enhanced document.")
-      );
+      if (blob) {
+        resolve(blob);
+      } else {
+        reject(
+          new Error("Unable to export the enhanced document.")
+        );
+      }
     }, "image/png");
   });
 }
@@ -642,12 +715,154 @@ export default function WhiteBackgroundMaker({
   onError,
 }) {
   const [autoCrop, setAutoCrop] = useState(false);
+
+  const [cropCorners, setCropCorners] = useState(null);
+  const [cropDimensions, setCropDimensions] = useState({
+    width: 0,
+    height: 0,
+  });
+
+  const [activeCorner, setActiveCorner] = useState(null);
+  const [showCropEditor, setShowCropEditor] = useState(false);
+  const [cropConfirmed, setCropConfirmed] = useState(false);
+
   const [strength, setStrength] = useState(80);
   const [paperBrightness, setPaperBrightness] = useState(245);
   const [textProtection, setTextProtection] = useState(true);
+
   const [processing, setProcessing] = useState(false);
   const [cropStatus, setCropStatus] = useState("");
   const [previewUrl, setPreviewUrl] = useState("");
+
+  const cropSvgRef = useRef(null);
+
+  // Reset crop and preview whenever a different image is uploaded.
+  useEffect(() => {
+    setCropCorners(null);
+    setCropDimensions({ width: 0, height: 0 });
+    setActiveCorner(null);
+    setShowCropEditor(false);
+    setCropConfirmed(false);
+    setCropStatus("");
+    setPreviewUrl("");
+  }, [imageSrc]);
+
+  // Release the previous preview URL when it changes or the component unmounts.
+  useEffect(() => {
+    return () => {
+      if (previewUrl) {
+        URL.revokeObjectURL(previewUrl);
+      }
+    };
+  }, [previewUrl]);
+
+  const handleAutoCropToggle = () => {
+    setAutoCrop((previous) => {
+      const next = !previous;
+
+      if (!next) {
+        setCropCorners(null);
+        setCropDimensions({ width: 0, height: 0 });
+        setActiveCorner(null);
+        setShowCropEditor(false);
+        setCropConfirmed(false);
+        setCropStatus(
+          "Original image boundaries will be preserved."
+        );
+      } else {
+        setCropStatus(
+          "Click Clean Document to detect and adjust the paper edges."
+        );
+      }
+
+      return next;
+    });
+  };
+
+  // Convert the pointer position from the displayed image
+  // into the original image's natural pixel coordinates.
+  const getCropPoint = (event) => {
+    const svg = cropSvgRef.current;
+
+    if (!svg || !cropDimensions.width || !cropDimensions.height) {
+      return null;
+    }
+
+    const rect = svg.getBoundingClientRect();
+
+    if (!rect.width || !rect.height) return null;
+
+    const x =
+      ((event.clientX - rect.left) / rect.width) *
+      cropDimensions.width;
+
+    const y =
+      ((event.clientY - rect.top) / rect.height) *
+      cropDimensions.height;
+
+    return {
+      x: Math.max(
+        0,
+        Math.min(cropDimensions.width - 1, x)
+      ),
+      y: Math.max(
+        0,
+        Math.min(cropDimensions.height - 1, y)
+      ),
+    };
+  };
+
+  const handleCropPointerMove = (event) => {
+    if (!activeCorner) return;
+
+    const point = getCropPoint(event);
+
+    if (!point) return;
+
+    setCropCorners((previous) => {
+      if (!previous) return previous;
+
+      return {
+        ...previous,
+        [activeCorner]: point,
+      };
+    });
+  };
+
+  const handleCropPointerUp = () => {
+    setActiveCorner(null);
+  };
+
+  const startCornerDrag = (event, corner) => {
+    event.preventDefault();
+    event.stopPropagation();
+
+    setActiveCorner(corner);
+
+    if (cropSvgRef.current) {
+      cropSvgRef.current.setPointerCapture(event.pointerId);
+    }
+  };
+
+  const openCropEditor = () => {
+    if (!cropCorners) return;
+
+    setCropConfirmed(false);
+    setShowCropEditor(true);
+    setCropStatus("Adjust the four corners to match the paper edges.");
+  };
+
+  const confirmCrop = () => {
+    if (!cropCorners) return;
+
+    setActiveCorner(null);
+    setCropConfirmed(true);
+    setShowCropEditor(false);
+
+    setCropStatus(
+      "Crop confirmed. Click Clean Document to apply the crop and remove shadows."
+    );
+  };
 
   const applyEnhancement = async () => {
     if (!imageSrc) {
@@ -664,14 +879,59 @@ export default function WhiteBackgroundMaker({
 
       let workingImage = original;
 
-      if (autoCrop) {
+      // First click: detect edges and open the manual crop editor.
+      if (autoCrop && !cropCorners) {
         setCropStatus("Detecting document edges...");
 
-        const corners = detectDocumentCorners(original);
+        const dimensions = {
+          width: original.naturalWidth,
+          height: original.naturalHeight,
+        };
+
+        setCropDimensions(dimensions);
+
+        let detectedCorners;
+
+        try {
+          detectedCorners = detectDocumentCorners(original);
+
+          setCropStatus(
+            "Paper edges detected. Adjust the corners if needed."
+          );
+        } catch {
+          // If detection fails, let the user crop manually.
+          detectedCorners = getFullImageCorners(original);
+
+          setCropStatus(
+            "Automatic detection could not find the paper edges. Set all four corners manually."
+          );
+        }
+
+        setCropCorners(detectedCorners);
+        setCropConfirmed(false);
+        setShowCropEditor(true);
+
+        return;
+      }
+
+      // If the user has not confirmed the crop, reopen the editor.
+      if (autoCrop && cropCorners && !cropConfirmed) {
+        setShowCropEditor(true);
+
+        setCropStatus(
+          "Adjust and confirm the crop before processing."
+        );
+
+        return;
+      }
+
+      // Apply the user's four selected corners.
+      if (autoCrop && cropCorners && cropConfirmed) {
+        setCropStatus("Applying your selected document crop...");
 
         const croppedCanvas = perspectiveCrop(
           original,
-          corners
+          cropCorners
         );
 
         workingImage = await loadImage(
@@ -679,7 +939,7 @@ export default function WhiteBackgroundMaker({
         );
 
         setCropStatus(
-          "Document detected and perspective corrected."
+          "Selected crop applied. Correcting shadows..."
         );
       } else {
         setCropStatus(
@@ -695,13 +955,9 @@ export default function WhiteBackgroundMaker({
       );
 
       const blob = await canvasToBlob(enhanced);
-
       const url = URL.createObjectURL(blob);
 
-      setPreviewUrl((previous) => {
-        if (previous) URL.revokeObjectURL(previous);
-        return url;
-      });
+      setPreviewUrl(url);
 
       onResult?.({
         blob,
@@ -709,6 +965,12 @@ export default function WhiteBackgroundMaker({
           ? "cropped-clean-document.png"
           : "clean-document.png",
       });
+
+      setCropStatus(
+        autoCrop
+          ? "Document cropped and enhanced successfully."
+          : "Document enhanced successfully."
+      );
     } catch (error) {
       setCropStatus("");
 
@@ -722,16 +984,36 @@ export default function WhiteBackgroundMaker({
 
   const resetControls = () => {
     setAutoCrop(false);
+
+    setCropCorners(null);
+    setCropDimensions({ width: 0, height: 0 });
+    setActiveCorner(null);
+    setShowCropEditor(false);
+    setCropConfirmed(false);
+
     setStrength(80);
     setPaperBrightness(245);
     setTextProtection(true);
-    setCropStatus("");
 
-    setPreviewUrl((previous) => {
-      if (previous) URL.revokeObjectURL(previous);
-      return "";
-    });
+    setCropStatus("");
+    setPreviewUrl("");
+    onError?.("");
   };
+
+  const cropPointString = cropCorners
+    ? [
+        cropCorners.tl,
+        cropCorners.tr,
+        cropCorners.br,
+        cropCorners.bl,
+      ]
+        .map((point) => `${point.x},${point.y}`)
+        .join(" ")
+    : "";
+
+  const cornerRadius = cropDimensions.width
+    ? Math.max(12, cropDimensions.width * 0.018)
+    : 16;
 
   return (
     <div className="space-y-4">
@@ -750,8 +1032,8 @@ export default function WhiteBackgroundMaker({
         </p>
       </div>
 
-      {/* Optional automatic cropping */}
-      <div className="rounded-xl border border-slate-700 bg-[#101827] p-3 space-y-3">
+      {/* Automatic and user-adjusted cropping */}
+      <div className="space-y-3 rounded-xl border border-slate-700 bg-[#101827] p-3">
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <Crop className="h-4 w-4 text-blue-400" />
@@ -765,7 +1047,7 @@ export default function WhiteBackgroundMaker({
             type="button"
             role="switch"
             aria-checked={autoCrop}
-            onClick={() => setAutoCrop((value) => !value)}
+            onClick={handleAutoCropToggle}
             className={`relative h-6 w-11 rounded-full transition ${
               autoCrop ? "bg-blue-600" : "bg-slate-600"
             }`}
@@ -780,18 +1062,152 @@ export default function WhiteBackgroundMaker({
 
         <p className="text-[10px] leading-relaxed text-slate-400">
           {autoCrop
-            ? "The tool will attempt to detect the paper, crop its edges and correct perspective."
+            ? "Detect the paper automatically, then manually adjust all four corners before processing."
             : "Off: the complete original photograph and its boundaries will be preserved."}
         </p>
 
         {autoCrop && (
-          <div className="flex items-start gap-2 rounded-lg border border-amber-500/20 bg-amber-500/5 p-2">
-            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
+          <>
+            <div className="flex items-start gap-2 rounded-lg border border-amber-500/20 bg-amber-500/5 p-2">
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
+
+              <p className="text-[10px] leading-relaxed text-slate-400">
+                Automatic detection is an estimate. Always check
+                the four crop points, especially around corners,
+                signatures and page edges.
+              </p>
+            </div>
+
+            {cropCorners && !showCropEditor && (
+              <button
+                type="button"
+                onClick={openCropEditor}
+                className="flex w-full items-center justify-center gap-2 rounded-lg border border-blue-500/40 bg-blue-500/10 px-3 py-2 text-xs text-blue-300 transition hover:bg-blue-500/20"
+              >
+                <Crop className="h-3.5 w-3.5" />
+                Adjust Crop Edges
+              </button>
+            )}
+          </>
+        )}
+
+        {/* Interactive crop editor */}
+        {autoCrop && showCropEditor && cropCorners && (
+          <div className="space-y-3 rounded-lg border border-blue-500/30 bg-slate-950/70 p-3">
+            <div className="flex items-center gap-2">
+              <Move className="h-4 w-4 text-blue-400" />
+
+              <span className="text-xs font-medium text-white">
+                Adjust document edges
+              </span>
+            </div>
 
             <p className="text-[10px] leading-relaxed text-slate-400">
-              Auto-crop works best when all four paper edges are
-              visible and the paper contrasts with the background.
-              Check the result before using it.
+              Drag each blue circle to the exact paper corner.
+              The selected area will be straightened using
+              perspective correction.
+            </p>
+
+            <div className="relative w-full overflow-hidden rounded-lg bg-black">
+              <img
+                src={imageSrc}
+                alt="Document crop adjustment"
+                draggable={false}
+                className="block h-auto w-full select-none"
+              />
+
+              <svg
+                ref={cropSvgRef}
+                viewBox={`0 0 ${cropDimensions.width} ${cropDimensions.height}`}
+                preserveAspectRatio="none"
+                className="absolute inset-0 h-full w-full touch-none"
+                onPointerMove={handleCropPointerMove}
+                onPointerUp={handleCropPointerUp}
+                onPointerCancel={handleCropPointerUp}
+              >
+                <polygon
+                  points={cropPointString}
+                  fill="rgba(37, 99, 235, 0.12)"
+                  stroke="#3B82F6"
+                  strokeWidth={Math.max(
+                    3,
+                    cropDimensions.width * 0.004
+                  )}
+                  strokeLinejoin="round"
+                />
+
+                {[
+                  { key: "tl", label: "Top left" },
+                  { key: "tr", label: "Top right" },
+                  { key: "br", label: "Bottom right" },
+                  { key: "bl", label: "Bottom left" },
+                ].map(({ key, label }) => (
+                  <g key={key}>
+                    <circle
+                      cx={cropCorners[key].x}
+                      cy={cropCorners[key].y}
+                      r={cornerRadius * 1.6}
+                      fill="rgba(37, 99, 235, 0.18)"
+                    />
+
+                    <circle
+                      cx={cropCorners[key].x}
+                      cy={cropCorners[key].y}
+                      r={cornerRadius}
+                      fill="#2563EB"
+                      stroke="#FFFFFF"
+                      strokeWidth={Math.max(
+                        3,
+                        cropDimensions.width * 0.003
+                      )}
+                      className="cursor-grab active:cursor-grabbing"
+                      onPointerDown={(event) =>
+                        startCornerDrag(event, key)
+                      }
+                      aria-label={`Drag ${label} crop corner`}
+                    />
+                  </g>
+                ))}
+              </svg>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowCropEditor(false);
+                  setActiveCorner(null);
+                  setCropStatus(
+                    "Crop adjustment cancelled. Your previous crop settings are retained."
+                  );
+                }}
+                className="rounded-lg border border-slate-600 px-3 py-2 text-xs text-slate-300 transition hover:bg-slate-800"
+              >
+                Cancel
+              </button>
+
+              <button
+                type="button"
+                onClick={confirmCrop}
+                className="flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-3 py-2 text-xs font-medium text-white transition hover:bg-blue-500"
+              >
+                <Check className="h-3.5 w-3.5" />
+                Confirm Crop
+              </button>
+            </div>
+
+            <p className="text-center text-[10px] text-slate-500">
+              Four corners · Manual adjustment · Perspective correction
+            </p>
+          </div>
+        )}
+
+        {autoCrop && cropConfirmed && !showCropEditor && (
+          <div className="flex items-center gap-2 rounded-lg border border-emerald-500/20 bg-emerald-500/5 p-2">
+            <Check className="h-4 w-4 shrink-0 text-emerald-400" />
+
+            <p className="text-[10px] text-emerald-300">
+              Your crop boundaries are confirmed.
             </p>
           </div>
         )}
