@@ -190,7 +190,7 @@ function hasSelection(maskCanvas) {
   return false;
 }
 
-function createAlphaMask(maskCanvas) {
+function createAlphaMask(maskCanvas, softness = 0) {
   const canvas = document.createElement("canvas");
 
   canvas.width = maskCanvas.width;
@@ -200,15 +200,24 @@ function createAlphaMask(maskCanvas) {
     willReadFrequently: true,
   });
 
-  const sourceCtx = maskCanvas.getContext("2d", {
-    willReadFrequently: true,
-  });
+  if (!ctx) {
+    throw new Error("Could not create the selection mask.");
+  }
 
-  const imageData = sourceCtx.getImageData(
+  // Apply blur to soften the selection boundary.
+  if (softness > 0) {
+    ctx.filter = `blur(${softness}px)`;
+  }
+
+  ctx.drawImage(maskCanvas, 0, 0);
+
+  ctx.filter = "none";
+
+  const imageData = ctx.getImageData(
     0,
     0,
-    maskCanvas.width,
-    maskCanvas.height
+    canvas.width,
+    canvas.height
   );
 
   const data = imageData.data;
@@ -259,6 +268,7 @@ export default function ObjectRemover({
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
   const [processing, setProcessing] = useState(false);
   const [status, setStatus] = useState("");
+  const [edgeSoftness, setEdgeSoftness] = useState(0);
 
   // Load the original image.
   useEffect(() => {
@@ -542,7 +552,10 @@ export default function ObjectRemover({
       // Keep replacement pixels only inside the selected mask.
       replacementContext.globalCompositeOperation = "destination-in";
 
-      const alphaMask = createAlphaMask(selectionMaskCanvas);
+     const alphaMask = createAlphaMask(
+  selectionMaskCanvas,
+  edgeSoftness
+);
 
 replacementContext.drawImage(alphaMask, 0, 0);
 
@@ -709,6 +722,45 @@ replacementContext.drawImage(alphaMask, 0, 0);
             </p>
           </div>
         )}
+
+        {/* EDGE SOFTNESS */}
+
+<div className="rounded-xl border border-slate-700 bg-[#101827] p-3">
+
+  <div className="mb-3 flex items-center justify-between">
+    <label className="text-xs font-medium text-slate-300">
+      Edge Softness
+    </label>
+
+    <span className="rounded-md bg-blue-500/10 px-2 py-1 text-[10px] font-medium text-blue-300">
+      {edgeSoftness}px
+    </span>
+  </div>
+
+  <input
+    type="range"
+    min="0"
+    max="30"
+    step="1"
+    value={edgeSoftness}
+    onChange={(event) =>
+      setEdgeSoftness(Number(event.target.value))
+    }
+    disabled={processing}
+    className="w-full cursor-pointer accent-blue-500"
+  />
+
+  <div className="mt-2 flex justify-between text-[10px] text-slate-500">
+    <span>Sharp edges</span>
+    <span>Soft edges</span>
+  </div>
+
+  <p className="mt-3 text-[10px] leading-relaxed text-slate-500">
+    Gradually blends the replacement around the selection boundary.
+    Higher values create a smoother transition.
+  </p>
+
+</div>
 
         {/* IMAGE REPLACEMENT SETTINGS */}
 
