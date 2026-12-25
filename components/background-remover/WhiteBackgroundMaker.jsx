@@ -5,46 +5,447 @@ import { useState } from "react";
 import {
   ImageIcon,
   WandSparkles,
-  Info,
   LoaderCircle,
   Sun,
   Contrast,
+  Crop,
+  RotateCcw,
+  Check,
+  AlertTriangle,
 } from "lucide-react";
+
+const MAX_OUTPUT_PIXELS = 18_000_000;
+const DETECTION_MAX_SIDE = 320;
 
 function loadImage(src) {
   return new Promise((resolve, reject) => {
     const image = new Image();
-
     image.onload = () => resolve(image);
-    image.onerror = () =>
-      reject(new Error("Unable to load the original image."));
-
+    image.onerror = () => reject(new Error("Unable to load the original image."));
     image.src = src;
   });
 }
 
-// Estimate the broad illumination and paper colour.
-// Fine details such as text are softened out of this map.
-function createIlluminationMap(image, width, height) {
-  const maxDimension = 700;
+function clamp(value, min = 0, max = 255) {
+  return Math.max(min, Math.min(max, value));
+}
+
+function luminance(r, g, b) {
+  return 0.299 * r + 0.587 * g + 0.114 * b;
+}
+
+function detectDocumentCorners(image) {
   const scale = Math.min(
     1,
-    maxDimension / Math.max(width, height)
+    DETECTION_MAX_SIDE /
+      Math.max(image.naturalWidth, image.naturalHeight)
   );
 
-  const smallWidth = Math.max(1, Math.round(width * scale));
-  const smallHeight = Math.max(1, Math.round(height * scale));
+  const width = Math.max(1, Math.round(image.naturalWidth * scale));
+  const height = Math.max(1, Math.round(image.naturalHeight * scale));
 
-  const padding = 48;
-  const blurRadius = 18;
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
 
-  const smallCanvas = document.createElement("canvas");
-  smallCanvas.width = smallWidth;
-  smallCanvas.height = smallHeight;
-
-  const smallCtx = smallCanvas.getContext("2d", {
+  const ctx = canvas.getContext("2d", {
     willReadFrequently: true,
   });
+
+  if (!ctx) throw new Error("Unable to prepare document detection.");
+
+  ctx.drawImage(image, 0, 0, width, height);
+
+  const pixels = ctx.getImageData(0, 0, width, height).data;
+  const mask = new Uint8Array(width * height);
+
+  // Detect bright, relatively low-saturation paper pixels.
+  for (let i = 0; i < width * height; i++) {
+    const p = i * 4;
+
+    const r = pixels[p];
+    const g = pixels[p + 1];
+    const b = pixels[p + 2];
+
+    const max = Math.max(r, g, b);
+    const min = Math.min(r, g, b);
+    const sat = max - min;
+    const y = luminance(r, g, b);
+
+    if (y > 105 && sat < 92) mask[i] = 1;
+  }
+
+  // Dilate the mask to connect small gaps in the paper.
+  const dilated = new Uint8Array(mask.length);
+
+  for (let y = 1; y < height - 1; y++) {
+    for (let x = 1; x < width - 1; x++) {
+      let found = 0;
+
+      for (let dy = -1; dy <= 1 && !found; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          if (mask[(y + dy) * width + (x + dx)]) {
+            found = 1;
+            break;
+          }
+        }
+      }
+
+      dilated[y * width + x] = found;
+    }
+  }
+
+  // Erode after dilation to close small holes.
+  const closed = new Uint8Array(mask.length);
+
+  for (let y = 1; y < height - 1; y++) {
+    for (let x = 1; x < width - 1; x++) {
+      let all = 1;
+
+      for (let dy = -1; dy <= 1 && all; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          if (!dilated[(y + dy) * width + (x + dx)]) {
+            all = 0;
+            break;
+          }
+        }
+      }
+
+      closed[y * width + x] = all;
+    }
+  }
+
+  // Find the largest connected paper region.
+  const visited = new Uint8Array(closed.length);
+  const queue = new Int32Array(closed.length);
+
+  let best = [];
+
+  for (let start = 0; start < closed.length; start++) {
+    if (!closed[start] || visited[start]) continue;
+
+    let head = 0;
+    let tail = 0;
+    const component = [];
+
+    queue[tail++] = start;
+    visited[start] = 1;
+
+    while (head < tail) {
+      const index = queue[head++];
+      component.push(index);
+
+      const x = index % width;
+      const y = Math.floor(index / width);
+
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          if (!dx && !dy) continue;
+
+          const nx = x + dx;
+          const ny = y + dy;
+
+          if (
+            nx < 0 ||
+            ny < 0 ||
+            nx >= width ||
+            ny >= height
+          ) continue;
+
+          const ni = ny * width + nx;
+
+          if (closed[ni] && !visited[ni]) {
+            visited[ni] = 1;
+            queue[tail++] = ni;
+          }
+        }
+      }
+    }
+
+    if (component.length > best.length) {
+      best = component;
+    }
+  }
+
+  const imageArea = width * height;
+
+  if (best.length < imageArea * 0.12) {
+    throw new Error(
+      "Couldn't confidently detect the paper. Turn Auto-crop off or use a clearer photograph."
+    );
+  }
+
+  let minX = width;
+  let minY = height;
+  let maxX = 0;
+  let maxY = 0;
+
+  for (const index of best) {
+    const x = index % width;
+    const y = Math.floor(index / width);
+
+    minX = Math.min(minX, x);
+    minY = Math.min(minY, y);
+    maxX = Math.max(maxX, x);
+    maxY = Math.max(maxY, y);
+  }
+
+  const findExtreme = (kind) => {
+    let chosen = best[0];
+
+    let score =
+      kind === "minSum" || kind === "minDiff"
+        ? Infinity
+        : -Infinity;
+
+    for (const index of best) {
+      const x = index % width;
+      const y = Math.floor(index / width);
+
+      const value = kind.includes("Sum") ? x + y : x - y;
+      const isMin = kind.startsWith("min");
+
+      if (
+        (isMin && value < score) ||
+        (!isMin && value > score)
+      ) {
+        score = value;
+        chosen = index;
+      }
+    }
+
+    return {
+      x: (chosen % width) / scale,
+      y: Math.floor(chosen / width) / scale,
+    };
+  };
+
+  const corners = {
+    tl: findExtreme("minSum"),
+    tr: findExtreme("maxDiff"),
+    br: findExtreme("maxSum"),
+    bl: findExtreme("minDiff"),
+  };
+
+  const boxArea = (maxX - minX) * (maxY - minY);
+
+  if (boxArea < imageArea * 0.15) {
+    throw new Error(
+      "Detected paper area is too small. Turn Auto-crop off or try another photograph."
+    );
+  }
+
+  return corners;
+}
+
+function solveLinearSystem(matrix, values) {
+  const n = values.length;
+
+  const a = matrix.map((row, i) => [
+    ...row,
+    values[i],
+  ]);
+
+  for (let col = 0; col < n; col++) {
+    let pivot = col;
+
+    for (let row = col + 1; row < n; row++) {
+      if (
+        Math.abs(a[row][col]) >
+        Math.abs(a[pivot][col])
+      ) {
+        pivot = row;
+      }
+    }
+
+    if (Math.abs(a[pivot][col]) < 1e-10) {
+      throw new Error(
+        "Unable to correct document perspective."
+      );
+    }
+
+    [a[col], a[pivot]] = [a[pivot], a[col]];
+
+    const divisor = a[col][col];
+
+    for (let j = col; j <= n; j++) {
+      a[col][j] /= divisor;
+    }
+
+    for (let row = 0; row < n; row++) {
+      if (row === col) continue;
+
+      const factor = a[row][col];
+
+      for (let j = col; j <= n; j++) {
+        a[row][j] -= factor * a[col][j];
+      }
+    }
+  }
+
+  return a.map((row) => row[n]);
+}
+
+function perspectiveCrop(image, corners) {
+  const { tl, tr, br, bl } = corners;
+
+  const distance = (a, b) =>
+    Math.hypot(a.x - b.x, a.y - b.y);
+
+  let outWidth = Math.round(
+    Math.max(distance(tl, tr), distance(bl, br))
+  );
+
+  let outHeight = Math.round(
+    Math.max(distance(tl, bl), distance(tr, br))
+  );
+
+  if (!outWidth || !outHeight) {
+    throw new Error("Invalid document corners.");
+  }
+
+  const factor = Math.min(
+    1,
+    Math.sqrt(MAX_OUTPUT_PIXELS / (outWidth * outHeight))
+  );
+
+  outWidth = Math.max(1, Math.round(outWidth * factor));
+  outHeight = Math.max(1, Math.round(outHeight * factor));
+
+  const destination = [
+    [0, 0, tl.x, tl.y],
+    [outWidth - 1, 0, tr.x, tr.y],
+    [outWidth - 1, outHeight - 1, br.x, br.y],
+    [0, outHeight - 1, bl.x, bl.y],
+  ];
+
+  const matrix = [];
+  const values = [];
+
+  for (const [x, y, u, v] of destination) {
+    matrix.push([
+      x, y, 1, 0, 0, 0, -u * x, -u * y,
+    ]);
+    values.push(u);
+
+    matrix.push([
+      0, 0, 0, x, y, 1, -v * x, -v * y,
+    ]);
+    values.push(v);
+  }
+
+  const h = solveLinearSystem(matrix, values);
+
+  const sourceCanvas = document.createElement("canvas");
+  sourceCanvas.width = image.naturalWidth;
+  sourceCanvas.height = image.naturalHeight;
+
+  const sourceCtx = sourceCanvas.getContext("2d", {
+    willReadFrequently: true,
+  });
+
+  sourceCtx.drawImage(image, 0, 0);
+
+  const source = sourceCtx.getImageData(
+    0,
+    0,
+    sourceCanvas.width,
+    sourceCanvas.height
+  );
+
+  const output = document.createElement("canvas");
+  output.width = outWidth;
+  output.height = outHeight;
+
+  const outCtx = output.getContext("2d", {
+    willReadFrequently: true,
+  });
+
+  const result = outCtx.createImageData(outWidth, outHeight);
+
+  const src = source.data;
+  const dst = result.data;
+
+  const sw = sourceCanvas.width;
+  const sh = sourceCanvas.height;
+
+  for (let y = 0; y < outHeight; y++) {
+    for (let x = 0; x < outWidth; x++) {
+      const denominator = h[6] * x + h[7] * y + 1;
+
+      const sx =
+        (h[0] * x + h[1] * y + h[2]) / denominator;
+
+      const sy =
+        (h[3] * x + h[4] * y + h[5]) / denominator;
+
+      const di = (y * outWidth + x) * 4;
+
+      if (
+        sx < 0 ||
+        sy < 0 ||
+        sx >= sw - 1 ||
+        sy >= sh - 1
+      ) {
+        dst[di + 3] = 255;
+        continue;
+      }
+
+      const x0 = Math.floor(sx);
+      const y0 = Math.floor(sy);
+
+      const fx = sx - x0;
+      const fy = sy - y0;
+
+      const i00 = (y0 * sw + x0) * 4;
+      const i10 = i00 + 4;
+      const i01 = i00 + sw * 4;
+      const i11 = i01 + 4;
+
+      for (let c = 0; c < 3; c++) {
+        const top =
+          src[i00 + c] * (1 - fx) +
+          src[i10 + c] * fx;
+
+        const bottom =
+          src[i01 + c] * (1 - fx) +
+          src[i11 + c] * fx;
+
+        dst[di + c] = Math.round(
+          top * (1 - fy) + bottom * fy
+        );
+      }
+
+      dst[di + 3] = 255;
+    }
+  }
+
+  outCtx.putImageData(result, 0, 0);
+
+  return output;
+}
+
+function createBackgroundMap(image, width, height) {
+  const scale = Math.min(
+    1,
+    700 / Math.max(width, height)
+  );
+
+  const smallWidth = Math.max(
+    1,
+    Math.round(width * scale)
+  );
+
+  const smallHeight = Math.max(
+    1,
+    Math.round(height * scale)
+  );
+
+  const small = document.createElement("canvas");
+  small.width = smallWidth;
+  small.height = smallHeight;
+
+  const smallCtx = small.getContext("2d");
 
   smallCtx.drawImage(
     image,
@@ -54,85 +455,185 @@ function createIlluminationMap(image, width, height) {
     smallHeight
   );
 
-  // Add padding to reduce blur artefacts near image edges.
-  const paddedCanvas = document.createElement("canvas");
-  paddedCanvas.width = smallWidth + padding * 2;
-  paddedCanvas.height = smallHeight + padding * 2;
+  const padding = 40;
 
-  const paddedCtx = paddedCanvas.getContext("2d");
-  paddedCtx.fillStyle = "#FFFFFF";
+  const padded = document.createElement("canvas");
+
+  padded.width = smallWidth + padding * 2;
+  padded.height = smallHeight + padding * 2;
+
+  const paddedCtx = padded.getContext("2d");
+
+  paddedCtx.fillStyle = "#fff";
   paddedCtx.fillRect(
     0,
     0,
-    paddedCanvas.width,
-    paddedCanvas.height
+    padded.width,
+    padded.height
   );
 
-  paddedCtx.drawImage(
-    smallCanvas,
-    padding,
-    padding
-  );
+  paddedCtx.drawImage(small, padding, padding);
 
-  // Create a heavily softened illumination estimate.
-  const blurredCanvas = document.createElement("canvas");
-  blurredCanvas.width = paddedCanvas.width;
-  blurredCanvas.height = paddedCanvas.height;
+  const blurred = document.createElement("canvas");
 
-  const blurredCtx = blurredCanvas.getContext("2d", {
-    willReadFrequently: true,
-  });
+  blurred.width = padded.width;
+  blurred.height = padded.height;
 
-  blurredCtx.filter = `blur(${blurRadius}px)`;
-  blurredCtx.drawImage(paddedCanvas, 0, 0);
+  const blurredCtx = blurred.getContext("2d");
+
+  blurredCtx.filter = "blur(24px)";
+  blurredCtx.drawImage(padded, 0, 0);
   blurredCtx.filter = "none";
 
-  // Remove the padding.
-  const illuminationCanvas = document.createElement("canvas");
-  illuminationCanvas.width = smallWidth;
-  illuminationCanvas.height = smallHeight;
+  const map = document.createElement("canvas");
 
-  const illuminationCtx = illuminationCanvas.getContext("2d", {
+  map.width = width;
+  map.height = height;
+
+  const mapCtx = map.getContext("2d", {
     willReadFrequently: true,
   });
 
-  illuminationCtx.drawImage(
-    blurredCanvas,
+  mapCtx.imageSmoothingEnabled = true;
+  mapCtx.imageSmoothingQuality = "high";
+
+  mapCtx.drawImage(
+    blurred,
     padding,
     padding,
     smallWidth,
     smallHeight,
     0,
     0,
-    smallWidth,
-    smallHeight
-  );
-
-  // Expand the smooth illumination map to original dimensions.
-  const fullMap = document.createElement("canvas");
-  fullMap.width = width;
-  fullMap.height = height;
-
-  const fullMapCtx = fullMap.getContext("2d", {
-    willReadFrequently: true,
-  });
-
-  fullMapCtx.imageSmoothingEnabled = true;
-  fullMapCtx.imageSmoothingQuality = "high";
-
-  fullMapCtx.drawImage(
-    illuminationCanvas,
-    0,
-    0,
     width,
     height
   );
 
-  return fullMap;
+  return map;
 }
 
-function clamp(value, min = 0, max = 255) {
-  return Math.max(min, Math.min(max, value));
+function removeShadows(
+  image,
+  strength,
+  paperBrightness,
+  textProtection
+) {
+  const width = image.naturalWidth;
+  const height = image.naturalHeight;
+
+  const scale = Math.min(
+    1,
+    Math.sqrt(MAX_OUTPUT_PIXELS / (width * height))
+  );
+
+  const outWidth = Math.max(1, Math.round(width * scale));
+  const outHeight = Math.max(1, Math.round(height * scale));
+
+  const canvas = document.createElement("canvas");
+
+  canvas.width = outWidth;
+  canvas.height = outHeight;
+
+  const ctx = canvas.getContext("2d", {
+    willReadFrequently: true,
+  });
+
+  if (!ctx) {
+    throw new Error("Unable to create image workspace.");
+  }
+
+  ctx.drawImage(image, 0, 0, outWidth, outHeight);
+
+  const backgroundMap = createBackgroundMap(
+    image,
+    outWidth,
+    outHeight
+  );
+
+  const mapCtx = backgroundMap.getContext("2d", {
+    willReadFrequently: true,
+  });
+
+  const stripHeight = 48;
+  const strengthFactor = strength / 100;
+
+  for (let y = 0; y < outHeight; y += stripHeight) {
+    const rows = Math.min(stripHeight, outHeight - y);
+
+    const originalData = ctx.getImageData(
+      0,
+      y,
+      outWidth,
+      rows
+    );
+
+    const backgroundData = mapCtx.getImageData(
+      0,
+      y,
+      outWidth,
+      rows
+    );
+
+    const original = originalData.data;
+    const background = backgroundData.data;
+
+    for (let i = 0; i < original.length; i += 4) {
+      const r = original[i];
+      const g = original[i + 1];
+      const b = original[i + 2];
+
+      const br = Math.max(35, background[i]);
+      const bg = Math.max(35, background[i + 1]);
+      const bb = Math.max(35, background[i + 2]);
+
+      const sourceY = luminance(r, g, b);
+
+      const backgroundY = Math.max(
+        35,
+        luminance(br, bg, bb)
+      );
+
+      const correction = clamp(
+        paperBrightness - backgroundY,
+        -35,
+        100
+      );
+
+      // Protect dark text, handwriting and table lines.
+      const detail = Math.max(
+        0,
+        backgroundY - sourceY - 24
+      );
+
+      const protection = textProtection
+        ? clamp((detail - 5) / 42, 0, 1)
+        : 0;
+
+      const localStrength =
+        strengthFactor * (1 - protection * 0.92);
+
+      const offset = correction * localStrength;
+
+      original[i] = clamp(r + offset);
+      original[i + 1] = clamp(g + offset);
+      original[i + 2] = clamp(b + offset);
+    }
+
+    ctx.putImageData(originalData, 0, y);
+  }
+
+  return canvas;
+}
+
+function canvasToBlob(canvas) {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob((blob) => {
+      if (blob) resolve(blob);
+      else reject(
+        new Error("Unable to export the enhanced document.")
+      );
+    }, "image/png");
+  });
 }
 
 export default function WhiteBackgroundMaker({
@@ -140,9 +641,13 @@ export default function WhiteBackgroundMaker({
   onResult,
   onError,
 }) {
-  const [strength, setStrength] = useState(85);
+  const [autoCrop, setAutoCrop] = useState(false);
+  const [strength, setStrength] = useState(80);
   const [paperBrightness, setPaperBrightness] = useState(245);
+  const [textProtection, setTextProtection] = useState(true);
   const [processing, setProcessing] = useState(false);
+  const [cropStatus, setCropStatus] = useState("");
+  const [previewUrl, setPreviewUrl] = useState("");
 
   const applyEnhancement = async () => {
     if (!imageSrc) {
@@ -152,151 +657,80 @@ export default function WhiteBackgroundMaker({
 
     setProcessing(true);
     onError?.("");
+    setCropStatus("");
 
     try {
-      const image = await loadImage(imageSrc);
+      const original = await loadImage(imageSrc);
 
-      const width = image.naturalWidth;
-      const height = image.naturalHeight;
+      let workingImage = original;
 
-      if (!width || !height) {
-        throw new Error("Invalid image dimensions.");
+      if (autoCrop) {
+        setCropStatus("Detecting document edges...");
+
+        const corners = detectDocumentCorners(original);
+
+        const croppedCanvas = perspectiveCrop(
+          original,
+          corners
+        );
+
+        workingImage = await loadImage(
+          croppedCanvas.toDataURL("image/png")
+        );
+
+        setCropStatus(
+          "Document detected and perspective corrected."
+        );
+      } else {
+        setCropStatus(
+          "Original image boundaries will be preserved."
+        );
       }
 
-      // Original image workspace.
-      const output = document.createElement("canvas");
-      output.width = width;
-      output.height = height;
-
-      const ctx = output.getContext("2d", {
-        willReadFrequently: true,
-      });
-
-      if (!ctx) {
-        throw new Error("Unable to create image workspace.");
-      }
-
-      ctx.drawImage(image, 0, 0, width, height);
-
-      // Estimate the uneven lighting and paper colour.
-      const illuminationMap = createIlluminationMap(
-        image,
-        width,
-        height
+      const enhanced = removeShadows(
+        workingImage,
+        strength,
+        paperBrightness,
+        textProtection
       );
 
-      const mapCtx = illuminationMap.getContext("2d", {
-        willReadFrequently: true,
-      });
+      const blob = await canvasToBlob(enhanced);
 
-      const strengthFactor = strength / 100;
-      const target = paperBrightness;
+      const url = URL.createObjectURL(blob);
 
-      // Process in small strips to reduce memory consumption.
-      const stripHeight = 64;
-
-      for (let y = 0; y < height; y += stripHeight) {
-        const rows = Math.min(stripHeight, height - y);
-
-        const originalData = ctx.getImageData(
-          0,
-          y,
-          width,
-          rows
-        );
-
-        const illuminationData = mapCtx.getImageData(
-          0,
-          y,
-          width,
-          rows
-        );
-
-        const original = originalData.data;
-        const illumination = illuminationData.data;
-
-        for (let i = 0; i < original.length; i += 4) {
-          const r = original[i];
-          const g = original[i + 1];
-          const b = original[i + 2];
-
-          const bgR = Math.max(45, illumination[i]);
-          const bgG = Math.max(45, illumination[i + 1]);
-          const bgB = Math.max(45, illumination[i + 2]);
-
-          // Estimate background brightness.
-          const backgroundLuminance =
-            0.299 * bgR +
-            0.587 * bgG +
-            0.114 * bgB;
-
-          const safeLuminance = Math.max(
-            45,
-            backgroundLuminance
-          );
-
-          // Main illumination correction.
-          const luminanceGain = Math.min(
-            2.0,
-            target / safeLuminance
-          );
-
-          // Gentle channel correction also helps reduce
-          // yellow or coloured illumination from the paper.
-          const redGain =
-            luminanceGain * 0.55 +
-            Math.min(2.0, target / bgR) * 0.45;
-
-          const greenGain =
-            luminanceGain * 0.55 +
-            Math.min(2.0, target / bgG) * 0.45;
-
-          const blueGain =
-            luminanceGain * 0.55 +
-            Math.min(2.0, target / bgB) * 0.45;
-
-          // Apply correction without replacing the pixel
-          // with a flat white colour.
-          const correctedR = clamp(r * redGain);
-          const correctedG = clamp(g * greenGain);
-          const correctedB = clamp(b * blueGain);
-
-          original[i] = clamp(
-            r + (correctedR - r) * strengthFactor
-          );
-
-          original[i + 1] = clamp(
-            g + (correctedG - g) * strengthFactor
-          );
-
-          original[i + 2] = clamp(
-            b + (correctedB - b) * strengthFactor
-          );
-
-          // Preserve the original transparency.
-        }
-
-        ctx.putImageData(originalData, 0, y);
-      }
-
-      const blob = await new Promise((resolve, reject) => {
-        output.toBlob((result) => {
-          if (result) resolve(result);
-          else reject(new Error("Unable to export the image."));
-        }, "image/png");
+      setPreviewUrl((previous) => {
+        if (previous) URL.revokeObjectURL(previous);
+        return url;
       });
 
       onResult?.({
         blob,
-        fileName: "clean-document.png",
+        fileName: autoCrop
+          ? "cropped-clean-document.png"
+          : "clean-document.png",
       });
     } catch (error) {
+      setCropStatus("");
+
       onError?.(
-        error.message || "Document enhancement failed."
+        error?.message || "Document enhancement failed."
       );
     } finally {
       setProcessing(false);
     }
+  };
+
+  const resetControls = () => {
+    setAutoCrop(false);
+    setStrength(80);
+    setPaperBrightness(245);
+    setTextProtection(true);
+    setCropStatus("");
+
+    setPreviewUrl((previous) => {
+      if (previous) URL.revokeObjectURL(previous);
+      return "";
+    });
   };
 
   return (
@@ -311,17 +745,64 @@ export default function WhiteBackgroundMaker({
         </div>
 
         <p className="mt-2 text-[11px] leading-relaxed text-slate-400">
-          Automatically reduce uneven lighting, shadows and
-          paper colour variations while preserving document
-          content.
+          Reduce uneven lighting and shadows while protecting
+          printed text, handwriting, signatures and table lines.
         </p>
       </div>
 
+      {/* Optional automatic cropping */}
+      <div className="rounded-xl border border-slate-700 bg-[#101827] p-3 space-y-3">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <Crop className="h-4 w-4 text-blue-400" />
+
+            <span className="text-xs font-medium text-white">
+              Automatic document cropping
+            </span>
+          </div>
+
+          <button
+            type="button"
+            role="switch"
+            aria-checked={autoCrop}
+            onClick={() => setAutoCrop((value) => !value)}
+            className={`relative h-6 w-11 rounded-full transition ${
+              autoCrop ? "bg-blue-600" : "bg-slate-600"
+            }`}
+          >
+            <span
+              className={`absolute top-1 h-4 w-4 rounded-full bg-white transition ${
+                autoCrop ? "left-6" : "left-1"
+              }`}
+            />
+          </button>
+        </div>
+
+        <p className="text-[10px] leading-relaxed text-slate-400">
+          {autoCrop
+            ? "The tool will attempt to detect the paper, crop its edges and correct perspective."
+            : "Off: the complete original photograph and its boundaries will be preserved."}
+        </p>
+
+        {autoCrop && (
+          <div className="flex items-start gap-2 rounded-lg border border-amber-500/20 bg-amber-500/5 p-2">
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
+
+            <p className="text-[10px] leading-relaxed text-slate-400">
+              Auto-crop works best when all four paper edges are
+              visible and the paper contrasts with the background.
+              Check the result before using it.
+            </p>
+          </div>
+        )}
+      </div>
+
+      {/* Shadow correction */}
       <div className="space-y-2">
         <div className="flex items-center justify-between">
           <label className="flex items-center gap-2 text-xs text-slate-300">
             <Contrast className="h-3.5 w-3.5" />
-            Correction Strength
+            Shadow Correction
           </label>
 
           <span className="text-xs text-blue-400">
@@ -342,10 +823,11 @@ export default function WhiteBackgroundMaker({
         />
 
         <p className="text-[10px] text-slate-500">
-          Controls how strongly uneven illumination is corrected.
+          Controls how strongly broad lighting differences are corrected.
         </p>
       </div>
 
+      {/* Paper brightness */}
       <div className="space-y-2">
         <div className="flex items-center justify-between">
           <label className="flex items-center gap-2 text-xs text-slate-300">
@@ -369,46 +851,94 @@ export default function WhiteBackgroundMaker({
           }
           className="w-full accent-blue-500"
         />
-
-        <p className="text-[10px] text-slate-500">
-          Higher values aim for a brighter paper appearance.
-        </p>
       </div>
 
-      <div className="rounded-xl border border-slate-700 bg-[#101827] p-3">
-        <div className="flex items-start gap-2">
-          <Info className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+      {/* Text protection */}
+      <label className="flex items-center justify-between gap-3 rounded-xl border border-slate-700 bg-[#101827] p-3">
+        <span className="flex items-start gap-2">
+          <Check className="mt-0.5 h-4 w-4 text-emerald-400" />
 
-          <p className="text-[10px] leading-relaxed text-slate-400">
-            This is an illumination correction process, not
-            object removal. Very dark shadows, strong gradients
-            or extremely faint writing may still require further
-            refinement.
+          <span>
+            <span className="block text-xs font-medium text-white">
+              Protect text and details
+            </span>
+
+            <span className="mt-1 block text-[10px] text-slate-400">
+              Reduces correction around dark text, handwriting and table lines.
+            </span>
+          </span>
+        </span>
+
+        <input
+          type="checkbox"
+          checked={textProtection}
+          onChange={(event) =>
+            setTextProtection(event.target.checked)
+          }
+          className="h-4 w-4 accent-blue-500"
+        />
+      </label>
+
+      {cropStatus && (
+        <p className="text-[10px] leading-relaxed text-slate-400">
+          {cropStatus}
+        </p>
+      )}
+
+      {/* Processed preview */}
+      {previewUrl && (
+        <div className="space-y-2 rounded-xl border border-slate-700 bg-[#101827] p-3">
+          <p className="text-xs font-medium text-white">
+            Latest processed preview
+          </p>
+
+          <img
+            src={previewUrl}
+            alt="Enhanced document preview"
+            className="max-h-80 w-full rounded-lg bg-white object-contain"
+          />
+
+          <p className="text-[10px] text-slate-500">
+            Review the crop and text carefully before using the exported result.
           </p>
         </div>
+      )}
+
+      {/* Actions */}
+      <div className="flex gap-2">
+        <button
+          type="button"
+          onClick={resetControls}
+          disabled={processing}
+          className="flex items-center justify-center gap-2 rounded-xl border border-slate-600 px-3 py-3 text-xs text-slate-300 transition hover:bg-slate-700 disabled:opacity-40"
+          title="Reset controls"
+        >
+          <RotateCcw className="h-4 w-4" />
+          Reset
+        </button>
+
+        <button
+          type="button"
+          onClick={applyEnhancement}
+          disabled={processing || !imageSrc}
+          className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 px-4 py-3 text-xs font-semibold text-white transition hover:from-blue-500 hover:to-indigo-500 disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          {processing ? (
+            <>
+              <LoaderCircle className="h-4 w-4 animate-spin" />
+              Processing Document...
+            </>
+          ) : (
+            <>
+              <WandSparkles className="h-4 w-4" />
+              Clean Document
+            </>
+          )}
+        </button>
       </div>
 
-      <button
-        type="button"
-        onClick={applyEnhancement}
-        disabled={processing || !imageSrc}
-        className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 px-4 py-3 text-xs font-semibold text-white transition hover:from-blue-500 hover:to-indigo-500 disabled:cursor-not-allowed disabled:opacity-40"
-      >
-        {processing ? (
-          <>
-            <LoaderCircle className="h-4 w-4 animate-spin" />
-            Enhancing Document...
-          </>
-        ) : (
-          <>
-            <WandSparkles className="h-4 w-4" />
-            Clean Document
-          </>
-        )}
-      </button>
-
       <p className="text-center text-[10px] text-slate-600">
-        Output: PNG · Original dimensions · Browser processing
+        PNG output · Browser processing · No external API
       </p>
     </div>
   );
