@@ -695,6 +695,128 @@ function removeShadows(
   return canvas;
 }
 
+// New stage: balance paper brightness and text clarity.
+function adjustBrightnessAndText(canvas, balance) {
+  const width = canvas.width;
+  const height = canvas.height;
+
+  const ctx = canvas.getContext("2d", {
+    willReadFrequently: true,
+  });
+
+  if (!ctx) {
+    throw new Error(
+      "Unable to prepare brightness and text adjustment."
+    );
+  }
+
+  // Create a lightly blurred reference to identify local details.
+  const blurredCanvas = document.createElement("canvas");
+  blurredCanvas.width = width;
+  blurredCanvas.height = height;
+
+  const blurredCtx = blurredCanvas.getContext("2d", {
+    willReadFrequently: true,
+  });
+
+  if (!blurredCtx) {
+    throw new Error("Unable to prepare text clarity analysis.");
+  }
+
+  blurredCtx.filter = "blur(1.4px)";
+  blurredCtx.drawImage(canvas, 0, 0);
+  blurredCtx.filter = "none";
+
+  const position = (balance - 50) / 50;
+
+  const brightness = -position * 20;
+  const contrast = 1 + position * 0.18;
+  const clarity = Math.max(0, position) * 0.42;
+  const softness = Math.max(0, -position) * 0.12;
+
+  const stripHeight = 48;
+
+  for (let y = 0; y < height; y += stripHeight) {
+    const rows = Math.min(stripHeight, height - y);
+
+    const imageData = ctx.getImageData(
+      0,
+      y,
+      width,
+      rows
+    );
+
+    const blurredData = blurredCtx.getImageData(
+      0,
+      y,
+      width,
+      rows
+    );
+
+    const pixels = imageData.data;
+    const blurredPixels = blurredData.data;
+
+    for (let i = 0; i < pixels.length; i += 4) {
+      const r = pixels[i];
+      const g = pixels[i + 1];
+      const b = pixels[i + 2];
+
+      const localR = blurredPixels[i];
+      const localG = blurredPixels[i + 1];
+      const localB = blurredPixels[i + 2];
+
+      const sourceLuminance = luminance(r, g, b);
+
+      const localLuminance = luminance(
+        localR,
+        localG,
+        localB
+      );
+
+      // Difference between the original pixel and its local surroundings.
+      const detail = sourceLuminance - localLuminance;
+
+      const absDetail = Math.abs(detail);
+
+      // Avoid unnecessarily sharpening smooth paper areas.
+      const edgeMask = clamp(
+        (absDetail - 3) / 17,
+        0,
+        1
+      );
+
+      const detailAdjustment =
+        detail * (clarity - softness) * edgeMask;
+
+      // Apply balanced brightness and contrast to all colour channels.
+      pixels[i] = clamp(
+        (r - 220) * contrast +
+          220 +
+          brightness +
+          detailAdjustment
+      );
+
+      pixels[i + 1] = clamp(
+        (g - 220) * contrast +
+          220 +
+          brightness +
+          detailAdjustment
+      );
+
+      pixels[i + 2] = clamp(
+        (b - 220) * contrast +
+          220 +
+          brightness +
+          detailAdjustment
+      );
+    }
+
+    ctx.putImageData(imageData, 0, y);
+  }
+
+  return canvas;
+}
+
 function canvasToBlob(canvas) {
   return new Promise((resolve, reject) => {
     canvas.toBlob((blob) => {
@@ -727,7 +849,8 @@ export default function WhiteBackgroundMaker({
   const [cropConfirmed, setCropConfirmed] = useState(false);
 
   const [strength, setStrength] = useState(80);
-  const [paperBrightness, setPaperBrightness] = useState(245);
+  const [brightnessTextBalance, setBrightnessTextBalance] =
+    useState(50);
   const [textProtection, setTextProtection] = useState(true);
 
   const [processing, setProcessing] = useState(false);
@@ -947,13 +1070,25 @@ export default function WhiteBackgroundMaker({
         );
       }
 
-      const enhanced = removeShadows(
+      // Stage 1: correct uneven lighting and shadows.
+      const shadowCorrected = removeShadows(
         workingImage,
         strength,
-        paperBrightness,
+        245,
         textProtection
       );
 
+      // Stage 2: adjust paper brightness and text clarity.
+      setCropStatus(
+        "Adjusting paper brightness and text clarity..."
+      );
+
+      const enhanced = adjustBrightnessAndText(
+        shadowCorrected,
+        brightnessTextBalance
+      );
+
+      // Stage 3: export the final result.
       const blob = await canvasToBlob(enhanced);
       const url = URL.createObjectURL(blob);
 
@@ -992,7 +1127,7 @@ export default function WhiteBackgroundMaker({
     setCropConfirmed(false);
 
     setStrength(80);
-    setPaperBrightness(245);
+    setBrightnessTextBalance(50);
     setTextProtection(true);
 
     setCropStatus("");
@@ -1243,30 +1378,47 @@ export default function WhiteBackgroundMaker({
         </p>
       </div>
 
-      {/* Paper brightness */}
-      <div className="space-y-2">
+      {/* Brightness and text clarity */}
+      <div className="space-y-3 rounded-xl border border-slate-700 bg-[#101827] p-3">
         <div className="flex items-center justify-between">
           <label className="flex items-center gap-2 text-xs text-slate-300">
             <Sun className="h-3.5 w-3.5" />
-            Paper Brightness
+            Brightness &amp; Text Clarity
           </label>
 
           <span className="text-xs text-blue-400">
-            {paperBrightness}
+            {brightnessTextBalance}
           </span>
         </div>
 
         <input
           type="range"
-          min="220"
-          max="255"
+          min="0"
+          max="100"
           step="1"
-          value={paperBrightness}
+          value={brightnessTextBalance}
           onChange={(event) =>
-            setPaperBrightness(Number(event.target.value))
+            setBrightnessTextBalance(Number(event.target.value))
           }
           className="w-full accent-blue-500"
         />
+
+        <div className="flex items-center justify-between text-[10px] text-slate-500">
+          <span>Brighter paper</span>
+          <span>Clearer text</span>
+        </div>
+
+        <div className="flex items-center justify-between text-[9px] text-slate-600">
+          <span>Bright</span>
+          <span>Balanced</span>
+          <span>Text clarity</span>
+        </div>
+
+        <p className="text-[10px] leading-relaxed text-slate-500">
+          Move left to brighten paper and soften text contrast.
+          Move right to strengthen text contrast and improve edge
+          clarity. The centre maintains a neutral adjustment.
+        </p>
       </div>
 
       {/* Text protection */}
